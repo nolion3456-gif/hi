@@ -773,7 +773,7 @@ const serverStatsRefreshInterval = setInterval(() => {
 }, 60_000);
 serverStatsRefreshInterval.unref?.();
 
-function parseDuration(value) {
+function parseDuration(value, maxDays = 28) {
   const match = String(value).trim().match(/^(\d+(?:\.\d+)?)\s*(seconds?|secs?|sec|s|minutes?|mins?|min|m|hours?|hrs?|hr|h|days?|d|weeks?|w)$/i);
   if (!match) return null;
   const amount = Number(match[1]);
@@ -785,7 +785,7 @@ function parseDuration(value) {
     w: 604_800_000, week: 604_800_000, weeks: 604_800_000,
   };
   const milliseconds = amount * units[match[2].toLowerCase()];
-  return milliseconds > 0 && milliseconds <= 28 * 86_400_000 ? milliseconds : null;
+  return milliseconds > 0 && milliseconds <= maxDays * 86_400_000 ? milliseconds : null;
 }
 
 function formatDuration(milliseconds) {
@@ -1038,7 +1038,7 @@ function sponsorGiveawayAdminComponents() {
 function sponsorGiveawayModal() {
   return new ModalBuilder().setCustomId('sponsor_giveaway_modal').setTitle('申请赞助抽奖').addComponents(
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('prize').setLabel('奖品').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(100)),
-    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('duration').setLabel('持续时间').setStyle(TextInputStyle.Short).setRequired(true).setPlaceholder('例如：1h、30mins、2days').setMaxLength(30)),
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('duration').setLabel('持续时间（最长1年）').setStyle(TextInputStyle.Short).setRequired(true).setPlaceholder('例如：1h、30mins、365d').setMaxLength(30)),
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('winner_count').setLabel('获奖人数').setStyle(TextInputStyle.Short).setRequired(true).setPlaceholder('例如：1').setMaxLength(3)),
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('抽奖说明').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(1000)),
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('conditions').setLabel('参加条件（可留空）').setStyle(TextInputStyle.Paragraph).setRequired(false).setPlaceholder('例如：需要身份组 ID=123；账号满 7 天').setMaxLength(1000)),
@@ -1069,7 +1069,7 @@ function sponsorGiveawayReviewComponents(appId) {
 function sponsorGiveawayEditModal(app) {
   return new ModalBuilder().setCustomId(`sponsor_giveaway_edit_modal:${app.id}`).setTitle('修改赞助抽奖内容').addComponents(
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('prize').setLabel('奖品').setStyle(TextInputStyle.Short).setRequired(true).setValue(app.prize).setMaxLength(100)),
-    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('duration').setLabel('持续时间').setStyle(TextInputStyle.Short).setRequired(true).setValue(app.durationText).setMaxLength(30)),
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('duration').setLabel('持续时间（最长1年）').setStyle(TextInputStyle.Short).setRequired(true).setValue(app.durationText).setMaxLength(30)),
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('winner_count').setLabel('获奖人数').setStyle(TextInputStyle.Short).setRequired(true).setValue(String(app.winnerCount)).setMaxLength(3)),
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('description').setLabel('抽奖说明').setStyle(TextInputStyle.Paragraph).setRequired(false).setValue(app.description || '').setMaxLength(1000)),
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('conditions').setLabel('参加条件（可留空）').setStyle(TextInputStyle.Paragraph).setRequired(false).setValue(app.conditions || '').setMaxLength(1000)),
@@ -1117,7 +1117,7 @@ async function publishSponsoredGiveaway(interaction, app) {
 function giveawayModal() {
   const fields = [
     ['prize', '奖品', TextInputStyle.Short, true, '例如：Discord Nitro'],
-    ['duration', '持续时间', TextInputStyle.Short, true, '例如：1h、30m、2d'],
+    ['duration', '持续时间（最长1年）', TextInputStyle.Short, true, '例如：1h、30m、365d'],
     ['winner_count', '获奖人数', TextInputStyle.Short, true, '例如：1'],
     ['description', '抽奖说明', TextInputStyle.Paragraph, false, '可不填'],
   ];
@@ -1418,7 +1418,15 @@ async function finishGiveaway(giveawayId, reroll = false, firstCome = false, pre
 
 function scheduleGiveaway(giveaway) {
   const delay = Math.max(1000, giveaway.endsAt - Date.now());
-  giveawayTimers.set(giveaway.id, setTimeout(() => finishGiveaway(giveaway.id).catch((error) => console.error('Giveaway timer error:', error)), Math.min(delay, 2_147_000_000)));
+  const maxTimerDelay = 2_147_000_000;
+  giveawayTimers.set(giveaway.id, setTimeout(() => {
+    if (giveaway.status !== 'active') return;
+    if (giveaway.endsAt > Date.now()) {
+      scheduleGiveaway(giveaway);
+      return;
+    }
+    finishGiveaway(giveaway.id).catch((error) => console.error('Giveaway timer error:', error));
+  }, Math.min(delay, maxTimerDelay)));
 }
 
 function textModal(customId, title, label, value, paragraph = false) {
@@ -1684,6 +1692,7 @@ const commandLocalizations = {
   ban: ['封禁', '封禁', 'ban'],
   unban: ['解除封禁', '解除封禁', 'unban'],
   language: ['语言', '語言', 'language'],
+  delete: ['删除', '刪除', 'delete'],
 };
 
 function localizeCommand(command) {
@@ -1728,6 +1737,11 @@ const commands = [
   new SlashCommandBuilder().setName('giveaway').setDescription('打开私密抽奖管理面板。'),
   new SlashCommandBuilder().setName('guessnumber').setDescription('打开猜数字管理员设置面板。'),
   new SlashCommandBuilder()
+    .setName('delete').setDescription('批量删除当前频道的消息。')
+    .addIntegerOption((option) => option.setName('amount').setDescription('要删除的消息数量，最多 1000 条。').setMinValue(1).setMaxValue(1000).setRequired(true))
+    .addStringOption((option) => option.setName('type').setDescription('选择要删除的消息类型，默认全部。').setRequired(false)
+      .addChoices({ name: '全部消息', value: 'all' }, { name: '真人消息', value: 'humans' }, { name: '机器人消息', value: 'bots' })),
+  new SlashCommandBuilder()
     .setName('autoreaction').setDescription('设置当前频道的自动表情反应。')
     .addSubcommand((subcommand) => subcommand.setName('set').setDescription('启用当前频道的自动表情。')
       .addStringOption((option) => option.setName('emojis').setDescription('表情，可用空格、逗号分隔，最多 10 个。').setRequired(true)))
@@ -1756,6 +1770,40 @@ const commands = [
     .addStringOption((option) => option.setName('user_id').setDescription('被封禁用户的 Discord ID。').setRequired(true))
     .addStringOption((option) => option.setName('reason').setDescription('解除原因，可不填。').setRequired(false)),
 ].map((command) => localizeCommand(command).toJSON());
+
+async function deleteMessagesInChannel(channel, amount, type = 'all') {
+  let deletedCount = 0;
+  let before;
+  while (deletedCount < amount) {
+    const fetched = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) });
+    if (!fetched.size) break;
+    const candidates = [...fetched.values()].filter((message) => type === 'all'
+      || (type === 'bots' ? message.author.bot : !message.author.bot)).slice(0, amount - deletedCount);
+    if (candidates.length) {
+      const recent = candidates.filter((message) => Date.now() - message.createdTimestamp < 14 * 86_400_000);
+      const old = candidates.filter((message) => Date.now() - message.createdTimestamp >= 14 * 86_400_000);
+      if (recent.length) {
+        try {
+          const deleted = await channel.bulkDelete(recent, true);
+          deletedCount += deleted.size;
+        } catch (error) {
+          console.error('Bulk message deletion failed:', error);
+          for (const message of recent) {
+            if (await message.delete().then(() => true).catch(() => false)) deletedCount += 1;
+          }
+        }
+      }
+      for (const message of old) {
+        if (deletedCount >= amount) break;
+        if (await message.delete().then(() => true).catch(() => false)) deletedCount += 1;
+      }
+    }
+    const oldest = fetched.last();
+    if (!oldest || fetched.size < 100) break;
+    before = oldest.id;
+  }
+  return deletedCount;
+}
 
 async function registerCommands() {
   const rest = new REST({ version: '10' }).setToken(token);
@@ -2347,6 +2395,23 @@ client.on(Events.InteractionCreate, async (interaction) => {
     } else if (commandName === 'message') {
       const summary = getMessageSummary(interaction.guild.id, interaction.user.id);
       await interaction.reply({ content: `**${interaction.user.username} 的消息统计**\n\n今天：**${summary.today}** 条\n本周：**${summary.week}** 条\n本月：**${summary.month}** 条\n总数：**${summary.total}** 条\n\n统计时区：Asia/Shanghai`, ephemeral: true });
+    } else if (commandName === 'delete') {
+      if (!isBotOwner(interaction.user.id) && !interaction.memberPermissions?.has(PermissionFlagsBits.ManageMessages)) {
+        await interaction.reply({ content: '只有拥有“管理消息”权限的成员可以使用这个指令。', ephemeral: true });
+        return;
+      }
+      const channel = interaction.channel;
+      const botMember = await fetchBotMember(interaction.guild);
+      if (!channel?.isTextBased?.() || !channel.messages || !botMember?.permissions.has(PermissionFlagsBits.ManageMessages | PermissionFlagsBits.ReadMessageHistory)) {
+        await interaction.reply({ content: 'Bot 在当前频道缺少“管理消息”或“读取消息历史”权限。', ephemeral: true });
+        return;
+      }
+      await interaction.deferReply({ ephemeral: true });
+      const amount = interaction.options.getInteger('amount', true);
+      const type = interaction.options.getString('type') || 'all';
+      const deletedCount = await deleteMessagesInChannel(channel, amount, type);
+      const typeLabel = { all: '全部', humans: '真人', bots: '机器人' }[type] || '全部';
+      await interaction.editReply({ content: deletedCount ? `已删除 ${deletedCount} 条消息（范围：${typeLabel}）。` : `当前频道没有符合条件的${typeLabel}消息可删除。` });
     } else if (commandName === 'welcome') {
       if (!(await canManage(interaction))) {
         await interaction.reply({ content: '只有拥有“管理服务器”权限，且服务器有机器人拥有者或在允许服务器列表中的成员可以使用。', ephemeral: true });
@@ -2808,7 +2873,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (!reviewChannel?.isTextBased?.()) { await interaction.reply({ content: '管理员还没有设置赞助抽奖审核频道，暂时无法提交申请。', ephemeral: true }); return; }
     const prize = interaction.fields.getTextInputValue('prize').trim();
     const durationText = interaction.fields.getTextInputValue('duration').trim();
-    const duration = parseDuration(durationText);
+    const duration = parseDuration(durationText, 365);
     const winnerCount = Number(interaction.fields.getTextInputValue('winner_count'));
     const description = interaction.fields.getTextInputValue('description').trim();
     const conditions = interaction.fields.getTextInputValue('conditions').trim();
@@ -2853,7 +2918,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     const app = settings.sponsorGiveaways[appId];
     if (!app || app.status !== 'pending') { await interaction.reply({ content: '这个赞助抽奖申请已经处理过了。', ephemeral: true }); return; }
     const durationText = interaction.fields.getTextInputValue('duration').trim();
-    const duration = parseDuration(durationText);
+    const duration = parseDuration(durationText, 365);
     const winnerCount = Number(interaction.fields.getTextInputValue('winner_count'));
     if (!duration || duration < 10_000 || !Number.isInteger(winnerCount) || winnerCount < 1 || winnerCount > 100) {
       await interaction.reply({ content: '修改失败：时长至少 10 秒，获奖人数必须是 1 至 100 的整数。', ephemeral: true }); return;
@@ -3488,7 +3553,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       const draft = pendingGiveawayDrafts.get(draftId);
       const count = Number(interaction.fields.getTextInputValue('count'));
       const intervalText = interaction.fields.getTextInputValue('interval').trim();
-      const interval = intervalText ? parseDuration(intervalText) : draft?.duration;
+      const interval = intervalText ? parseDuration(intervalText, 365) : draft?.duration;
       if (!draft || !Number.isInteger(count) || count < 0 || count > 100 || !interval) { await interaction.reply({ content: '重复设置无效：次数必须是 0 至 100，间隔需使用例如 `1d`。', ephemeral: true }); return; }
       draft.repeatCount = count;
       draft.repeatEvery = interval;
@@ -3564,7 +3629,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
     if (interaction.customId === 'giveaway_create_modal') {
       const prize = interaction.fields.getTextInputValue('prize').trim();
-      const duration = parseDuration(interaction.fields.getTextInputValue('duration'));
+      const duration = parseDuration(interaction.fields.getTextInputValue('duration'), 365);
       const winnerCount = Number(interaction.fields.getTextInputValue('winner_count'));
       const description = interaction.fields.getTextInputValue('description').trim();
       if (!duration || duration < 10_000 || !Number.isInteger(winnerCount) || winnerCount < 1 || winnerCount > 100) {
