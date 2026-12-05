@@ -2138,16 +2138,23 @@ async function sendOwnerControlPanels() {
     serverGroups.push(`**${guild.name}**（${guild.id}）\n使用 Prefix：\`${prefix}\`\n邀请链接：${url || '无法生成，请检查 Bot 的“创建邀请”权限'}`);
   }
   const chunks = [];
-  for (let index = 0; index < serverGroups.length; index += 5) chunks.push(serverGroups.slice(index, index + 5));
-  if (!chunks.length) chunks.push(['目前没有服务器。']);
-  for (let index = 0; index < chunks.length; index += 1) {
-    const prefixEmbed = new EmbedBuilder()
-      .setColor(0x5865f2)
-      .setTitle(`🛠️ 服务器 Prefix 与邀请链接${chunks.length > 1 ? `（${index + 1}/${chunks.length}）` : ''}`)
-      .setDescription(chunks[index].join('\n').slice(0, 4096))
-      .setTimestamp();
-    await owner.send({ content: index === 0 ? 'Bot 已重启，以下是每个服务器的 Prefix 和邀请链接。' : undefined, embeds: [prefixEmbed] }).catch((error) => console.warn('Could not DM bot owner server panel:', error.message));
+  let currentChunk = '';
+  for (const serverGroup of serverGroups) {
+    const nextChunk = currentChunk ? `${currentChunk}\n\n${serverGroup}` : serverGroup;
+    if (currentChunk && nextChunk.length > 3900) {
+      chunks.push(currentChunk);
+      currentChunk = serverGroup;
+    } else {
+      currentChunk = nextChunk;
+    }
   }
+  if (currentChunk) chunks.push(currentChunk);
+  if (!chunks.length) chunks.push('目前没有服务器。');
+  const serverEmbeds = chunks.map((chunk, index) => new EmbedBuilder()
+    .setColor(0x5865f2)
+    .setTitle(`🛠️ 服务器 Prefix 与邀请链接${chunks.length > 1 ? `（${index + 1}/${chunks.length}）` : ''}`)
+    .setDescription(`${index === 0 ? `目前共有 **${client.guilds.cache.size} 个服务器** 使用机器人。\n\n` : ''}${chunk}`.slice(0, 4096))
+    .setTimestamp());
   const blacklistEntries = Object.entries(settings.globalBlacklist);
   const blacklistLines = await Promise.all(blacklistEntries.slice(0, 24).map(async ([userId, entry]) => {
     const user = await client.users.fetch(userId).catch(() => null);
@@ -2159,7 +2166,11 @@ async function sendOwnerControlPanels() {
     .setDescription(blacklistLines.length ? blacklistLines.join('\n').slice(0, 4096) : '目前没有全局黑名单用户。')
     .setFooter({ text: blacklistEntries.length > 24 ? `仅显示前 24 项，共 ${blacklistEntries.length} 项` : `共 ${blacklistEntries.length} 项` })
     .setTimestamp();
-  await owner.send({ embeds: [blacklistEmbed] }).catch((error) => console.warn('Could not DM bot owner blacklist panel:', error.message));
+  const allEmbeds = [...serverEmbeds, blacklistEmbed];
+  for (let index = 0; index < allEmbeds.length; index += 10) {
+    const embedBatch = allEmbeds.slice(index, index + 10);
+    await owner.send({ content: index === 0 ? 'Bot 已重启，以下是服务器 Prefix、邀请链接和全局黑名单面板。' : undefined, embeds: embedBatch }).catch((error) => console.warn('Could not DM bot owner control panels:', error.message));
+  }
 }
 
 async function handleOwnerBlacklistPrefix(message) {
