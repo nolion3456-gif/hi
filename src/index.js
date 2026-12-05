@@ -221,29 +221,6 @@ async function cancelSticky(guild, channel, scope = 'current') {
   saveSettings();
 }
 
-async function performPrefixSticky(message, args) {
-  if (!message.member?.permissions.has(PermissionFlagsBits.ManageGuild)) {
-    await message.reply('只有拥有“管理服务器”权限的管理员可以使用置底指令。');
-    return;
-  }
-  const action = (args.shift() || '').toLowerCase();
-  const requestedScope = (args[0] || '').toLowerCase();
-  const scope = ['all', '全部', '所有频道'].includes(requestedScope) ? 'all' : 'current';
-  if (action === 'set' || action === '设置') {
-    if (scope === 'all') args.shift();
-    const refreshSeconds = /^\d+$/.test(args[0] || '') ? Number(args.shift()) : 5;
-    const content = args.join(' ').trim();
-    if (!content) { await message.reply('用法：置底 set [all] [刷新秒数] 置底内容'); return; }
-    await setSticky(message.guild, message.channel, content, scope, refreshSeconds);
-    await message.reply(`已设置${scope === 'all' ? '所有频道' : '当前频道'}的置底消息，刷新时间：${refreshSeconds} 秒。`);
-  } else if (action === 'cancel' || action === 'remove' || action === '取消') {
-    await cancelSticky(message.guild, message.channel, scope);
-    await message.reply(`已取消${scope === 'all' ? '所有频道' : '当前频道'}的置底消息。`);
-  } else {
-    await message.reply('用法：置底 set [all] [刷新秒数] 内容，或置底 cancel [all]。');
-  }
-}
-
 function shanghaiDateKey(date = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(date);
 }
@@ -570,7 +547,7 @@ function moderationPanelEmbed(guild, config) {
   return new EmbedBuilder()
     .setColor(0xed4245)
     .setTitle('管理员惩罚系统设置')
-    .setDescription(`惩罚日志频道：${config.moderationLogChannelId ? `<#${config.moderationLogChannelId}>` : '未设置'}\nPrefix 指令符号：\`${config.moderationPrefix}\`\n\n每次 mute、unmute、kick、ban、unban 操作都会记录到这个频道。`)
+    .setDescription(`惩罚日志频道：${config.moderationLogChannelId ? `<#${config.moderationLogChannelId}>` : '未设置'}\nPrefix 指令符号：\`${config.moderationPrefix}\`\n\n每次 warn、mute、unmute、kick、ban、unban 操作都会记录到这个频道。`)
     .setFooter({ text: `${guild.name} · 只有拥有管理服务器权限者可以操作` });
 }
 
@@ -1687,6 +1664,7 @@ const commandLocalizations = {
   guessnumber: ['猜数字', '猜數字', 'guessnumber'],
   autoreaction: ['自动表情', '自動表情', 'autoreaction'],
   mute: ['禁言', '禁言', 'mute'],
+  warn: ['警告', '警告', 'warn'],
   unmute: ['解除禁言', '解除禁言', 'unmute'],
   kick: ['踢出', '踢出', 'kick'],
   ban: ['封禁', '封禁', 'ban'],
@@ -1744,6 +1722,10 @@ const commands = [
     .addUserOption((option) => option.setName('member').setDescription('要禁言的成员。').setRequired(true))
     .addStringOption((option) => option.setName('duration').setDescription('时长，例如 10m、2h、7d，最长28天。').setRequired(true))
     .addStringOption((option) => option.setName('reason').setDescription('惩罚原因，可不填。').setRequired(false)),
+  new SlashCommandBuilder()
+    .setName('warn').setDescription('警告一名成员并记录原因。')
+    .addUserOption((option) => option.setName('member').setDescription('要警告的成员。').setRequired(true))
+    .addStringOption((option) => option.setName('reason').setDescription('警告原因，可不填。').setRequired(false)),
   new SlashCommandBuilder()
     .setName('unmute').setDescription('解除一名成员的禁言。')
     .addUserOption((option) => option.setName('member').setDescription('要解除禁言的成员。').setRequired(true))
@@ -1881,14 +1863,11 @@ client.on(Events.MessageCreate, (message) => {
     if (message.content.startsWith(prefix)) {
       const parts = message.content.slice(prefix.length).trim().split(/\s+/);
       const action = parts.shift()?.toLowerCase();
-      if (['mute', 'unmute', 'kick', 'ban', 'unban'].includes(action)) {
+      if (['mute', 'warn', 'unmute', 'kick', 'ban', 'unban'].includes(action)) {
         const target = parts.shift();
         const duration = action === 'mute' ? parts.shift() : '';
         const reason = parts.join(' ');
         performPrefixModeration(message, action, { target, duration, reason }).catch((error) => console.error('Prefix moderation error:', error));
-      }
-      if (['sticky', '置底'].includes(action)) {
-        performPrefixSticky(message, parts).catch((error) => console.error('Prefix sticky error:', error));
       }
     }
     refreshStickyForMessage(message).catch((error) => console.error('Sticky refresh error:', error));
@@ -2130,29 +2109,19 @@ async function sendOwnerControlPanels() {
   if (!owner) return;
   const prefixGroups = [...client.guilds.cache.values()].map((guild) => {
     const prefix = getGuildSettings(guild.id).moderationPrefix || '!';
-    return `**${guild.name}**（${guild.id}）：\`${prefix}mute\`、\`${prefix}unmute\`、\`${prefix}kick\`、\`${prefix}ban\`、\`${prefix}unban\`、\`${prefix}sticky\``;
+    return `**${guild.name}**（${guild.id}）：Prefix 为 \`${prefix}\`，可用 \`${prefix}mute\`、\`${prefix}warn\`、\`${prefix}unmute\`、\`${prefix}kick\`、\`${prefix}ban\`、\`${prefix}unban\``;
   });
-  const prefixEmbed = new EmbedBuilder()
-    .setColor(0x5865f2)
-    .setTitle('🛠️ Prefix 指令面板')
-    .setDescription('以下是目前只能通过 Prefix 使用的功能。服务器 Prefix 可由管理员在 `/moderation` 面板中设置；全局黑名单固定使用英文点号 `.`，只有机器人拥有者可以使用。')
-    .addFields(
-      { name: '全局黑名单（仅机器人拥有者）', value: '`.blacklist 用户ID 原因`\n`.unblacklist 用户ID`', inline: false },
-      { name: '各服务器 Prefix 指令', value: prefixGroups.length ? prefixGroups.join('\n').slice(0, 1024) : '目前没有服务器。', inline: false },
-    )
-    .setTimestamp();
-  const blacklistEntries = Object.entries(settings.globalBlacklist);
-  const blacklistLines = await Promise.all(blacklistEntries.slice(0, 24).map(async ([userId, entry]) => {
-    const user = await client.users.fetch(userId).catch(() => null);
-    return `• **${user?.tag || userId}**（${userId}）\n  原因：${entry.reason || '未填写'}`;
-  }));
-  const blacklistEmbed = new EmbedBuilder()
-    .setColor(0xed4245)
-    .setTitle('⛔ 全局黑名单面板')
-    .setDescription(blacklistLines.length ? blacklistLines.join('\n').slice(0, 4096) : '目前没有全局黑名单用户。')
-    .setFooter({ text: blacklistEntries.length > 24 ? `仅显示前 24 项，共 ${blacklistEntries.length} 项` : `共 ${blacklistEntries.length} 项` })
-    .setTimestamp();
-  await owner.send({ content: 'Bot 已重启，以下是当前 Prefix 指令和全局黑名单状态。', embeds: [prefixEmbed, blacklistEmbed] }).catch((error) => console.warn('Could not DM bot owner control panels:', error.message));
+  const chunks = [];
+  for (let index = 0; index < prefixGroups.length; index += 10) chunks.push(prefixGroups.slice(index, index + 10));
+  if (!chunks.length) chunks.push(['目前没有服务器。']);
+  for (let index = 0; index < chunks.length; index += 1) {
+    const prefixEmbed = new EmbedBuilder()
+      .setColor(0x5865f2)
+      .setTitle(`🛠️ 各服务器 Prefix 指令面板${chunks.length > 1 ? `（${index + 1}/${chunks.length}）` : ''}`)
+      .setDescription(chunks[index].join('\n').slice(0, 4096))
+      .setTimestamp();
+    await owner.send({ content: index === 0 ? 'Bot 已重启，以下是每个服务器当前使用的 Prefix 指令。' : undefined, embeds: [prefixEmbed] }).catch((error) => console.warn('Could not DM bot owner prefix panel:', error.message));
+  }
 }
 
 async function handleOwnerBlacklistPrefix(message) {
@@ -2297,7 +2266,7 @@ async function performModeration(interaction, action) {
     await interaction.editReply({ content: '不能对自己执行这个操作。' });
     return;
   }
-  if (!member.moderatable && action !== 'ban' && action !== 'kick') {
+  if (!member.moderatable && !['ban', 'kick', 'warn'].includes(action)) {
     await interaction.editReply({ content: 'Bot 无法管理这个成员，请检查身份组层级和权限。' });
     return;
   }
@@ -2320,6 +2289,8 @@ async function performModeration(interaction, action) {
       }
       durationText = formatDuration(duration);
       await member.timeout(duration, reason);
+    } else if (action === 'warn') {
+      // 警告不改变成员状态，只记录日志并私讯成员。
     } else if (action === 'unmute') {
       await member.timeout(null, reason);
     } else if (action === 'kick') {
@@ -2391,6 +2362,8 @@ async function performPrefixModeration(message, action, args) {
       if (!duration) { await message.reply('用法：mute @成员 10m 原因；时长最长 28 天。'); return; }
       durationText = formatDuration(duration);
       await member.timeout(duration, reason);
+    } else if (action === 'warn') {
+      // 警告不改变成员状态，只记录日志并私讯成员。
     } else if (action === 'unmute') await member.timeout(null, reason);
     else if (action === 'kick') await member.kick(reason);
     else if (action === 'ban') await member.ban({ reason, deleteMessageSeconds: 0 });
@@ -2443,7 +2416,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (commandName === 'ping') {
       await interaction.reply(`Pong！当前延迟：${client.ws.ping}ms`);
     } else if (commandName === 'help') {
-      await interaction.reply({ content: guildText(interaction.guild, '**可用指令**\n`/language` — 切换本服务器语言\n`/ping` — 检查机器人延迟\n`/help` — 查看帮助\n`/about` — 查看机器人信息\n`/message` — 查看消息统计\n`/welcome` — 设置欢迎离开\n`/roles` — 设置身份组面板\n`/moderation` — 设置惩罚日志\n`/serverstats` — 设置服务器统计\n`/partnership` — 设置服务器合作\n`/giveaway` — 设置抽奖\n`/mute` `/unmute` `/kick` `/ban` `/unban` — 管理成员'), ephemeral: true });
+      await interaction.reply({ content: guildText(interaction.guild, '**可用指令**\n`/language` — 切换本服务器语言\n`/ping` — 检查机器人延迟\n`/help` — 查看帮助\n`/about` — 查看机器人信息\n`/message` — 查看消息统计\n`/welcome` — 设置欢迎离开\n`/roles` — 设置身份组面板\n`/moderation` — 设置惩罚日志\n`/serverstats` — 设置服务器统计\n`/partnership` — 设置服务器合作\n`/giveaway` — 设置抽奖\n`/warn` `/mute` `/unmute` `/kick` `/ban` `/unban` — 管理成员'), ephemeral: true });
     } else if (commandName === 'language') {
       if (!(await canManage(interaction))) { await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以更改语言。', ephemeral: true }); return; }
       const selectedLanguage = interaction.options.getString('language', true);
@@ -2572,7 +2545,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         saveSettings();
         await interaction.reply({ content: '已取消当前频道的自动表情。', ephemeral: true });
       }
-    } else if (['mute', 'unmute', 'kick', 'ban', 'unban'].includes(commandName)) {
+    } else if (['mute', 'warn', 'unmute', 'kick', 'ban', 'unban'].includes(commandName)) {
       if (!(await canManage(interaction))) {
         await interaction.reply({ content: '只有拥有“管理服务器”权限，且服务器有机器人拥有者或在允许服务器列表中的成员可以使用。' });
         return;
@@ -3243,7 +3216,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         .setChannelTypes(ChannelType.GuildText)
         .setMinValues(1)
         .setMaxValues(1);
-      await interaction.reply({ content: '请选择查看 mute、unmute、kick、ban、unban 记录的频道：', components: [new ActionRowBuilder().addComponents(menu)], ephemeral: true });
+      await interaction.reply({ content: '请选择查看 warn、mute、unmute、kick、ban、unban 记录的频道：', components: [new ActionRowBuilder().addComponents(menu)], ephemeral: true });
     } else if (interaction.customId === 'moderation_prefix') {
       await interaction.showModal(textModal('moderation_prefix_modal', '设置 Prefix 指令符号', '符号（1至3个字符）', config.moderationPrefix));
     } else if (interaction.customId === 'moderation_refresh') {

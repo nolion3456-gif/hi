@@ -17,6 +17,7 @@
 - `/announce` — 打开机器人代发公告面板
 - `/sticky` — 设置或取消置底消息
 - `/mute` — 暂时禁言成员
+- `/warn` — 警告成员并记录原因
 - `/unmute` — 解除成员禁言
 - `/kick` — 踢出成员
 - `/ban` — 封禁成员
@@ -46,7 +47,7 @@
 - `.blacklist 用户ID 原因` — 将用户加入全局黑名单
 - `.unblacklist 用户ID` — 移除用户
 
-其他成员发送这两个 Prefix 指令时，消息会直接被删除。Bot 每次重启后会私讯机器人拥有者两个面板：当前所有 Prefix 指令，以及全局黑名单用户和列入原因。黑名单用户尝试使用 Slash、Prefix 或其他 Bot 功能时，会被拒绝，并将用户、服务器、频道和黑名单原因整合成面板私讯机器人拥有者。
+其他成员发送这两个 Prefix 指令时，消息会直接被删除。Bot 每次重启后会私讯机器人拥有者各服务器当前使用的 Prefix 指令面板；服务器较多时会自动拆分为多个面板。黑名单用户尝试使用 Slash、Prefix 或其他 Bot 功能时，会被拒绝，并将用户、服务器、频道和黑名单原因整合成面板私讯机器人拥有者。
 
 加入黑名单后，Bot 会在所有当前服务器尝试封禁该用户，并在用户之后加入服务器时再次自动封禁。成功封禁会写入服务器设置的惩罚日志频道，并私讯服务器拥有者说明原因。如果 Bot 没有封禁成员权限，则会记录“自动封禁失败”，并拒绝该黑名单用户使用 Bot 的 Slash Command、Prefix 指令和消息功能。
 
@@ -143,20 +144,9 @@
 /sticky cancel all_channels:true
 ```
 
-也可以使用当前服务器在 `/moderation` 中设置的 Prefix：
+置底功能目前只支持以上 Slash 指令，不再提供 Prefix 触发方式。不填写 `all` 或将 `all_channels` 设为 `false` 时，只作用于当前频道；启用全部频道时，Bot 会在服务器文字频道和公告频道各设置一条置底消息。每个频道最多保留一条置底消息，新消息出现后旧置底会被删除并重新发送到最底部。管理员可以取消当前频道或所有频道的置底消息。
 
-```text
-!sticky set 置底内容
-!sticky set 5 置底内容
-!sticky set all 置底内容
-!sticky set all 5 置底内容
-!sticky cancel
-!sticky cancel all
-```
-
-不填写 `all` 或将 `all_channels` 设为 `false` 时，只作用于当前频道；启用全部频道时，Bot 会在服务器文字频道和公告频道各设置一条置底消息。每个频道最多保留一条置底消息，新消息出现后旧置底会被删除并重新发送到最底部。管理员可以取消当前频道或所有频道的置底消息。
-
-`refresh_seconds` 或 Prefix 中的数字用于设置刷新延迟，范围为 0 至 300 秒。例如设置为 `5` 时，成员发送消息后 Bot 会等待 5 秒再刷新置底；这段时间内如果继续有新消息，计时会重新开始。没有填写刷新时间时，默认值为 **5 秒**；填写 `0` 才是立即刷新。置底消息最上方会显示加粗并带下划线的 `置底内容：`，不会显示刷新时间。
+`refresh_seconds` 用于设置刷新延迟，范围为 0 至 300 秒。例如设置为 `5` 时，成员发送消息后 Bot 会等待 5 秒再刷新置底；这段时间内如果继续有新消息，计时会重新开始。没有填写刷新时间时，默认值为 **5 秒**；填写 `0` 才是立即刷新。置底消息最上方会显示加粗并带下划线的 `置底内容：`，不会显示刷新时间。
 
 ## 消息统计
 
@@ -325,6 +315,7 @@ Bot 的身份组必须排在可领取身份组的上方，并且 Bot 必须拥�
 
 ```text
 /mute member duration reason
+/warn member reason
 /unmute member reason
 /kick member reason
 /ban member reason
@@ -335,7 +326,7 @@ Bot 的身份组必须排在可领取身份组的上方，并且 Bot 必须拥�
 
 执行 `/moderation` 会收到一个只有执行者看得到的设置面板，可以选择惩罚日志频道。日志频道**不一定要是私密频道**，可以选择普通公开文字频道，让其他成员查看处罚记录；当然也可以选择仅管理员可见的频道。每次操作会记录：
 
-- 实行：`mute`、`unmute`、`kick`、`ban`、`unban`
+- 实行：`warn`、`mute`、`unmute`、`kick`、`ban`、`unban`
 - 实行对象：成员名称、提及和 ID
 - 禁言时长：只有 `mute` 显示时长
 - 实行原因
@@ -344,7 +335,7 @@ Bot 的身份组必须排在可领取身份组的上方，并且 Bot 必须拥�
 
 填写的原因会同时传给 Discord 的审核日志（Audit Log），可在服务器设置 → 审核日志中查看。Discord 审核日志原因限制为 512 个字符，超过部分会自动截断；Bot 自己的日志频道仍会保留同一原因。
 
-惩罚日志 Embed 现在会显示被处罚成员头像、实行人员头像、实行频道和实行时间；只有 `mute` 会显示“禁言时长”，`unmute`、`kick`、`ban`、`unban` 不会显示该字段。执行处罚后，Bot 也会私讯被处罚者一张相同排版的处罚通知卡片；如果对方关闭了陌生人私讯，日志仍会正常记录。
+惩罚日志 Embed 现在会显示被处罚成员头像、实行人员头像、实行频道和实行时间；只有 `mute` 会显示“禁言时长”，`warn`、`unmute`、`kick`、`ban`、`unban` 不会显示该字段。执行处罚后，Bot 也会私讯被处罚者一张相同排版的处罚通知卡片；如果对方关闭了陌生人私讯，日志仍会正常记录。
 
 Bot 需要 `Moderate Members`、`Kick Members`、`Ban Members`、`View Channels`、`Send Messages` 和 `Embed Links` 权限。Bot 的身份组必须高于要被管理的成员。
 
@@ -356,13 +347,14 @@ Bot 需要 `Moderate Members`、`Kick Members`、`Ban Members`、`View Channels`
 
 ```text
 !mute @成员 10m 原因
+!warn @成员 原因
 !unmute @成员 原因
 !kick @成员 原因
 !ban @成员 原因
 !unban 用户ID 原因
 ```
 
-Prefix 指令与斜杠指令使用相同的权限、日志、审核日志原因和私讯通知逻辑；只有拥有“管理服务器”权限的成员可以使用。由于 Prefix 需要读取消息内容，请在 Discord Developer Portal 的 Bot 设置中开启 **Message Content Intent**；Bot 也需要开启 `Guild Messages` Gateway Intent。
+Prefix 指令与斜杠指令使用相同的权限、日志、审核日志原因和私讯通知逻辑；只有拥有“管理服务器”权限的成员可以使用。置底不再支持 Prefix。由于 Prefix 需要读取消息内容，请在 Discord Developer Portal 的 Bot 设置中开启 **Message Content Intent**；Bot 也需要开启 `Guild Messages` Gateway Intent。
 
 ## 权限限制
 
