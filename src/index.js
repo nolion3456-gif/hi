@@ -12,6 +12,7 @@ const {
   EmbedBuilder,
   Events,
   GatewayIntentBits,
+  InteractionContextType,
   ModalBuilder,
   PermissionFlagsBits,
   REST,
@@ -1674,7 +1675,6 @@ const commandLocalizations = {
   ping: ['检查延迟', '檢查延遲', 'ping'],
   help: ['帮助', '幫助', 'help'],
   about: ['关于', '關於', 'about'],
-  blacklist: ['全局黑名单', '全域黑名單', 'blacklist'],
   message: ['消息统计', '訊息統計', 'message'],
   welcome: ['欢迎', '歡迎', 'welcome'],
   roles: ['身份组', '身分組', 'roles'],
@@ -1711,14 +1711,6 @@ const commands = [
   new SlashCommandBuilder().setName('language').setDescription('设置本服务器使用的机器人语言。')
     .addStringOption((option) => option.setName('language').setDescription('选择语言。').setRequired(true)
       .addChoices({ name: '简体中文', value: 'zh-CN' }, { name: '繁體中文', value: 'zh-TW' })),
-  new SlashCommandBuilder()
-    .setName('blacklist').setDescription('机器人拥有者管理全局黑名单。')
-    .addSubcommand((subcommand) => subcommand.setName('add').setDescription('将用户加入全局黑名单。')
-      .addStringOption((option) => option.setName('user_id').setDescription('用户 ID。').setRequired(true))
-      .addStringOption((option) => option.setName('reason').setDescription('列入黑名单原因。').setRequired(true)))
-    .addSubcommand((subcommand) => subcommand.setName('remove').setDescription('移除全局黑名单。')
-      .addStringOption((option) => option.setName('user_id').setDescription('用户 ID。').setRequired(true)))
-    .addSubcommand((subcommand) => subcommand.setName('list').setDescription('查看全局黑名单。')),
   new SlashCommandBuilder().setName('message').setDescription('查看自己的消息统计。'),
   new SlashCommandBuilder().setName('welcome').setDescription('打开欢迎和离开设置面板。'),
   new SlashCommandBuilder().setName('roles').setDescription('打开身份组面板设置。'),
@@ -1769,7 +1761,7 @@ const commands = [
     .setName('unban').setDescription('解除一名用户的封禁。')
     .addStringOption((option) => option.setName('user_id').setDescription('被封禁用户的 Discord ID。').setRequired(true))
     .addStringOption((option) => option.setName('reason').setDescription('解除原因，可不填。').setRequired(false)),
-].map((command) => localizeCommand(command).toJSON());
+].map((command) => localizeCommand(command).setContexts(InteractionContextType.Guild).toJSON());
 
 async function deleteMessagesInChannel(channel, amount, type = 'all') {
   let deletedCount = 0;
@@ -1875,37 +1867,43 @@ async function handleAutoReactionMessage(message) {
 
 client.on(Events.MessageCreate, (message) => {
   if (!message.guild || message.author.bot) return;
-  if (isGlobalBlacklisted(message.author.id)) return;
-  handleGuessNumberMessage(message).catch((error) => console.error('Guess number message error:', error));
-  handleGiveawayClaimMessage(message).catch((error) => console.error('Giveaway claim message error:', error));
-  handleAutoReactionMessage(message).catch((error) => console.error('Auto reaction error:', error));
-  const moderationConfig = getGuildSettings(message.guild.id);
-  const prefix = moderationConfig.moderationPrefix || '!';
-  if (message.content.startsWith(prefix)) {
-    const parts = message.content.slice(prefix.length).trim().split(/\s+/);
-    const action = parts.shift()?.toLowerCase();
-    if (['mute', 'unmute', 'kick', 'ban', 'unban'].includes(action)) {
-      const target = parts.shift();
-      const duration = action === 'mute' ? parts.shift() : '';
-      const reason = parts.join(' ');
-      performPrefixModeration(message, action, { target, duration, reason }).catch((error) => console.error('Prefix moderation error:', error));
+  handleOwnerBlacklistPrefix(message).then((handled) => {
+    if (handled) return;
+    if (isGlobalBlacklisted(message.author.id)) {
+      notifyBotOwnerOfBlacklistUse(message.author, message.guild, getGlobalBlacklistEntry(message.author.id), message.channel).catch((error) => console.error('Could not notify bot owner of blacklist use:', error));
+      return;
     }
-    if (['sticky', '置底'].includes(action)) {
-      performPrefixSticky(message, parts).catch((error) => console.error('Prefix sticky error:', error));
+    handleGuessNumberMessage(message).catch((error) => console.error('Guess number message error:', error));
+    handleGiveawayClaimMessage(message).catch((error) => console.error('Giveaway claim message error:', error));
+    handleAutoReactionMessage(message).catch((error) => console.error('Auto reaction error:', error));
+    const moderationConfig = getGuildSettings(message.guild.id);
+    const prefix = moderationConfig.moderationPrefix || '!';
+    if (message.content.startsWith(prefix)) {
+      const parts = message.content.slice(prefix.length).trim().split(/\s+/);
+      const action = parts.shift()?.toLowerCase();
+      if (['mute', 'unmute', 'kick', 'ban', 'unban'].includes(action)) {
+        const target = parts.shift();
+        const duration = action === 'mute' ? parts.shift() : '';
+        const reason = parts.join(' ');
+        performPrefixModeration(message, action, { target, duration, reason }).catch((error) => console.error('Prefix moderation error:', error));
+      }
+      if (['sticky', '置底'].includes(action)) {
+        performPrefixSticky(message, parts).catch((error) => console.error('Prefix sticky error:', error));
+      }
     }
-  }
-  refreshStickyForMessage(message).catch((error) => console.error('Sticky refresh error:', error));
-  settings.giveawayMessages[message.guild.id] ||= {};
-  settings.giveawayMessages[message.guild.id][message.author.id] = (settings.giveawayMessages[message.guild.id][message.author.id] || 0) + 1;
-  settings.messageStats[message.guild.id] ||= {};
-  settings.messageStats[message.guild.id][message.author.id] ||= {};
-  const dateKey = shanghaiDateKey();
-  settings.messageStats[message.guild.id][message.author.id][dateKey] = (settings.messageStats[message.guild.id][message.author.id][dateKey] || 0) + 1;
-  giveawayMessageSaveCounter += 1;
-  if (giveawayMessageSaveCounter >= 10) {
-    giveawayMessageSaveCounter = 0;
-    saveSettings();
-  }
+    refreshStickyForMessage(message).catch((error) => console.error('Sticky refresh error:', error));
+    settings.giveawayMessages[message.guild.id] ||= {};
+    settings.giveawayMessages[message.guild.id][message.author.id] = (settings.giveawayMessages[message.guild.id][message.author.id] || 0) + 1;
+    settings.messageStats[message.guild.id] ||= {};
+    settings.messageStats[message.guild.id][message.author.id] ||= {};
+    const dateKey = shanghaiDateKey();
+    settings.messageStats[message.guild.id][message.author.id][dateKey] = (settings.messageStats[message.guild.id][message.author.id][dateKey] || 0) + 1;
+    giveawayMessageSaveCounter += 1;
+    if (giveawayMessageSaveCounter >= 10) {
+      giveawayMessageSaveCounter = 0;
+      saveSettings();
+    }
+  }).catch((error) => console.error('Message handling error:', error));
 });
 
 client.once(Events.ClientReady, async (readyClient) => {
@@ -1934,6 +1932,7 @@ client.once(Events.ClientReady, async (readyClient) => {
       enforceGlobalBlacklistInGuild(guild, userId, entry).catch((error) => console.error('Could not recheck global blacklist:', error));
     }
   }
+  await sendOwnerControlPanels();
   for (const guild of readyClient.guilds.cache.values()) updateServerStats(guild).catch(console.error);
   const periodicStatsRefresh = setInterval(() => {
     for (const guild of readyClient.guilds.cache.values()) scheduleServerStatsUpdate(guild);
@@ -2100,6 +2099,98 @@ async function notifyGuildOwnerOfBlacklist(guild, user, entry, result) {
   const owner = await client.users.fetch(guild.ownerId).catch(() => null);
   if (!owner) return;
   await owner.send(`全局黑名单通知：用户 **${user.tag || user.id}**（ID：${user.id}）${result === 'banned' ? '已被机器人自动封禁' : '无法被机器人封禁，已禁止使用本机器人'}。\n原因：${entry.reason}`).catch(() => {});
+}
+
+const blacklistUseNoticeCooldown = new Map();
+
+async function notifyBotOwnerOfBlacklistUse(user, guild, entry, channel) {
+  if (!ownerId) return;
+  const key = `${guild.id}:${user.id}`;
+  if (blacklistUseNoticeCooldown.has(key)) return;
+  blacklistUseNoticeCooldown.set(key, Date.now());
+  setTimeout(() => blacklistUseNoticeCooldown.delete(key), 60_000).unref?.();
+  const owner = await client.users.fetch(ownerId).catch(() => null);
+  if (!owner) return;
+  const embed = new EmbedBuilder()
+    .setColor(0xed4245)
+    .setTitle('⛔ 全局黑名单用户尝试使用机器人')
+    .addFields(
+      { name: '用户', value: `${user.tag || user.username || user.id}\nID：${user.id}`, inline: true },
+      { name: '服务器', value: `${guild.name}\nID：${guild.id}`, inline: true },
+      { name: '频道', value: channel ? `<#${channel.id}>` : '无频道', inline: true },
+      { name: '列入黑名单原因', value: entry.reason || '未填写', inline: false },
+    )
+    .setTimestamp();
+  await owner.send({ embeds: [embed] }).catch(() => {});
+}
+
+async function sendOwnerControlPanels() {
+  if (!ownerId) return;
+  const owner = await client.users.fetch(ownerId).catch(() => null);
+  if (!owner) return;
+  const prefixGroups = [...client.guilds.cache.values()].map((guild) => {
+    const prefix = getGuildSettings(guild.id).moderationPrefix || '!';
+    return `**${guild.name}**（${guild.id}）：\`${prefix}mute\`、\`${prefix}unmute\`、\`${prefix}kick\`、\`${prefix}ban\`、\`${prefix}unban\`、\`${prefix}sticky\``;
+  });
+  const prefixEmbed = new EmbedBuilder()
+    .setColor(0x5865f2)
+    .setTitle('🛠️ Prefix 指令面板')
+    .setDescription('以下是目前只能通过 Prefix 使用的功能。服务器 Prefix 可由管理员在 `/moderation` 面板中设置；全局黑名单固定使用英文点号 `.`，只有机器人拥有者可以使用。')
+    .addFields(
+      { name: '全局黑名单（仅机器人拥有者）', value: '`.blacklist 用户ID 原因`\n`.unblacklist 用户ID`', inline: false },
+      { name: '各服务器 Prefix 指令', value: prefixGroups.length ? prefixGroups.join('\n').slice(0, 1024) : '目前没有服务器。', inline: false },
+    )
+    .setTimestamp();
+  const blacklistEntries = Object.entries(settings.globalBlacklist);
+  const blacklistLines = await Promise.all(blacklistEntries.slice(0, 24).map(async ([userId, entry]) => {
+    const user = await client.users.fetch(userId).catch(() => null);
+    return `• **${user?.tag || userId}**（${userId}）\n  原因：${entry.reason || '未填写'}`;
+  }));
+  const blacklistEmbed = new EmbedBuilder()
+    .setColor(0xed4245)
+    .setTitle('⛔ 全局黑名单面板')
+    .setDescription(blacklistLines.length ? blacklistLines.join('\n').slice(0, 4096) : '目前没有全局黑名单用户。')
+    .setFooter({ text: blacklistEntries.length > 24 ? `仅显示前 24 项，共 ${blacklistEntries.length} 项` : `共 ${blacklistEntries.length} 项` })
+    .setTimestamp();
+  await owner.send({ content: 'Bot 已重启，以下是当前 Prefix 指令和全局黑名单状态。', embeds: [prefixEmbed, blacklistEmbed] }).catch((error) => console.warn('Could not DM bot owner control panels:', error.message));
+}
+
+async function handleOwnerBlacklistPrefix(message) {
+  if (!message.content.startsWith('.')) return false;
+  const parts = message.content.slice(1).trim().split(/\s+/);
+  const action = parts.shift()?.toLowerCase();
+  if (!['blacklist', 'unblacklist'].includes(action)) return false;
+  await message.delete().catch(() => {});
+  if (!isBotOwner(message.author.id)) return true;
+  const userId = parts.shift();
+  if (!/^\d{15,25}$/.test(userId || '')) {
+    await message.channel.send('用法：`.blacklist 用户ID 原因` 或 `.unblacklist 用户ID`').then((sent) => setTimeout(() => sent.delete().catch(() => {}), 8_000)).catch(() => {});
+    return true;
+  }
+  if (isBotOwner(userId)) {
+    await message.channel.send('不能将机器人拥有者列入全局黑名单。').then((sent) => setTimeout(() => sent.delete().catch(() => {}), 8_000)).catch(() => {});
+    return true;
+  }
+  if (action === 'unblacklist') {
+    if (!settings.globalBlacklist[userId]) {
+      await message.channel.send('这个用户不在全局黑名单中。').then((sent) => setTimeout(() => sent.delete().catch(() => {}), 8_000)).catch(() => {});
+      return true;
+    }
+    delete settings.globalBlacklist[userId];
+    saveSettings();
+    await message.channel.send(`已将用户 ${userId} 移出全局黑名单。`).then((sent) => setTimeout(() => sent.delete().catch(() => {}), 8_000)).catch(() => {});
+    return true;
+  }
+  const reason = parts.join(' ').trim().slice(0, 450);
+  if (!reason) {
+    await message.channel.send('必须填写列入全局黑名单的原因。用法：`.blacklist 用户ID 原因`').then((sent) => setTimeout(() => sent.delete().catch(() => {}), 8_000)).catch(() => {});
+    return true;
+  }
+  settings.globalBlacklist[userId] = { reason, addedAt: Date.now(), addedBy: message.author.id };
+  saveSettings();
+  await Promise.all(client.guilds.cache.map((guild) => enforceGlobalBlacklistInGuild(guild, userId, settings.globalBlacklist[userId])));
+  await message.channel.send(`已将用户 ${userId} 加入全局黑名单，原因：${reason}`).then((sent) => setTimeout(() => sent.delete().catch(() => {}), 8_000)).catch(() => {});
+  return true;
 }
 
 async function enforceGlobalBlacklistMember(member) {
@@ -2338,38 +2429,8 @@ process.on('SIGINT', () => shutdown('SIGINT').catch((error) => { console.error('
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
     const commandName = interaction.isChatInputCommand() ? canonicalCommandName(interaction.commandName) : '';
-    if (interaction.isChatInputCommand() && commandName === 'blacklist') {
-      if (!isBotOwner(interaction.user.id)) {
-        await interaction.reply({ content: '这个指令只有机器人拥有者可以使用。', ephemeral: true });
-        return;
-      }
-      const subcommand = interaction.options.getSubcommand();
-      if (subcommand === 'list') {
-        const entries = Object.entries(settings.globalBlacklist);
-        await interaction.reply({ content: entries.length ? `**全局黑名单**\n${entries.map(([id, entry]) => `• <@${id}>（${id}）— ${entry.reason}`).join('\n')}` : '全局黑名单目前为空。', ephemeral: true });
-        return;
-      }
-      const userId = interaction.options.getString('user_id').trim();
-      if (!/^\d{15,25}$/.test(userId)) { await interaction.reply({ content: '请输入有效的 Discord 用户 ID。', ephemeral: true }); return; }
-      if (isBotOwner(userId)) { await interaction.reply({ content: '不能将机器人拥有者列入全局黑名单。', ephemeral: true }); return; }
-      if (subcommand === 'remove') {
-        if (!settings.globalBlacklist[userId]) { await interaction.reply({ content: '这个用户不在全局黑名单中。', ephemeral: true }); return; }
-        delete settings.globalBlacklist[userId];
-        saveSettings();
-        await interaction.reply({ content: `已将用户 ${userId} 从全局黑名单移除。`, ephemeral: true });
-        return;
-      }
-      const reason = interaction.options.getString('reason').trim().slice(0, 450);
-      if (!reason) { await interaction.reply({ content: '必须填写列入全局黑名单的原因。', ephemeral: true }); return; }
-      const user = await client.users.fetch(userId).catch(() => null);
-      if (!user) { await interaction.reply({ content: '找不到这个 Discord 用户，请确认 ID 正确。', ephemeral: true }); return; }
-      settings.globalBlacklist[userId] = { reason, addedAt: Date.now(), addedBy: interaction.user.id };
-      saveSettings();
-      await Promise.all(client.guilds.cache.map((guild) => enforceGlobalBlacklistInGuild(guild, userId, settings.globalBlacklist[userId])));
-      await interaction.reply({ content: `已将 **${user.tag}** 加入全局黑名单。机器人会在其进入服务器时自动封禁；如果没有封禁权限，则禁止其使用机器人。`, ephemeral: true });
-      return;
-    }
-    if (isGlobalBlacklisted(interaction.user?.id) && !(interaction.isChatInputCommand() && commandName === 'blacklist' && isBotOwner(interaction.user.id))) {
+    if (isGlobalBlacklisted(interaction.user?.id)) {
+      notifyBotOwnerOfBlacklistUse(interaction.user, interaction.guild, getGlobalBlacklistEntry(interaction.user.id), interaction.channel).catch((error) => console.error('Could not notify bot owner of blacklist interaction:', error));
       await interaction.reply({ content: '你无法使用此机器人。', ephemeral: true }).catch(() => {});
       return;
     }

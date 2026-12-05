@@ -27,7 +27,7 @@
 
 所有 Slash 指令都设置了名称本地化：Discord 使用简体中文时直接显示简体中文名称，切换为繁体中文或英文环境时也可以用对应的繁体中文或英文名称搜索。三种名称会指向同一个指令功能，不会重复注册指令；例如欢迎功能可以搜索“欢迎”“歡迎”或 `welcome`。
 
-机器人现在使用全局 Slash Command 注册，任何服务器都可以邀请和使用。服务器管理功能仍然要求使用者拥有“管理服务器”权限。
+机器人现在使用全局 Slash Command 注册，任何服务器都可以邀请和使用。服务器管理功能仍然要求使用者拥有“管理服务器”权限。请在 Discord Developer Portal 的 Installation 页面将 **Guild Install（添加到服务器）** 与 **User Install（添加给自己）** 分开设置：当前只启用 Guild Install，暂时关闭 User Install 的指令权限；服务器安装链接使用 `bot` 和 `applications.commands` scopes，个人安装不要提供任何 Command。
 
 ## 新服务器自动设置指南
 
@@ -41,11 +41,12 @@
 
 ### 全局黑名单与预设封禁
 
-全局黑名单指令只允许 `.env` 中 `OWNER_ID` 对应的机器人拥有者使用：
+全局黑名单不再注册为 Slash 指令，只允许 `.env` 中 `OWNER_ID` 对应的机器人拥有者在 Bot 所在的任意服务器使用固定点号 Prefix：
 
-- `/blacklist add user_id 原因` — 将用户加入全局黑名单
-- `/blacklist remove user_id` — 移除用户
-- `/blacklist list` — 查看黑名单
+- `.blacklist 用户ID 原因` — 将用户加入全局黑名单
+- `.unblacklist 用户ID` — 移除用户
+
+其他成员发送这两个 Prefix 指令时，消息会直接被删除。Bot 每次重启后会私讯机器人拥有者两个面板：当前所有 Prefix 指令，以及全局黑名单用户和列入原因。黑名单用户尝试使用 Slash、Prefix 或其他 Bot 功能时，会被拒绝，并将用户、服务器、频道和黑名单原因整合成面板私讯机器人拥有者。
 
 加入黑名单后，Bot 会在所有当前服务器尝试封禁该用户，并在用户之后加入服务器时再次自动封禁。成功封禁会写入服务器设置的惩罚日志频道，并私讯服务器拥有者说明原因。如果 Bot 没有封禁成员权限，则会记录“自动封禁失败”，并拒绝该黑名单用户使用 Bot 的 Slash Command、Prefix 指令和消息功能。
 
