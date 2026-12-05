@@ -66,6 +66,7 @@ if (!settings.sponsorGiveaways) settings.sponsorGiveaways = {};
 if (!settings.guessNumberGames) settings.guessNumberGames = {};
 if (!settings.autoReactions) settings.autoReactions = {};
 if (!settings.globalBlacklist) settings.globalBlacklist = {};
+if (!settings.botInvites) settings.botInvites = {};
 
 function saveSettings() {
   const tempPath = `${settingsPath}.tmp`;
@@ -2103,10 +2104,38 @@ async function notifyBotOwnerOfBlacklistUse(user, guild, entry, channel) {
   await owner.send({ embeds: [embed] }).catch(() => {});
 }
 
+async function ensureGuildInvite(guild) {
+  const saved = settings.botInvites[guild.id];
+  if (saved?.url) {
+    const existing = await client.fetchInvite(saved.url).catch(() => null);
+    if (existing?.guild?.id === guild.id && existing.maxAge === 0 && existing.maxUses === 0) return saved.url;
+  }
+  const botMember = await fetchBotMember(guild);
+  if (!botMember) return null;
+  const channels = [guild.systemChannel, ...guild.channels.cache.values()]
+    .filter((channel, index, list) => channel && list.indexOf(channel) === index)
+    .filter((channel) => channel.isTextBased?.() && channel.permissionsFor(botMember)?.has(PermissionFlagsBits.CreateInstantInvite));
+  const channel = channels[0];
+  if (!channel) return null;
+  const invite = await channel.createInvite({ maxAge: 0, maxUses: 0, unique: true, reason: '生成机器人永久服务器邀请链接' }).catch((error) => {
+    console.warn(`Could not create invite in ${guild.name}:`, error.message);
+    return null;
+  });
+  if (!invite) return null;
+  settings.botInvites[guild.id] = { url: invite.url, code: invite.code, channelId: channel.id, createdAt: Date.now() };
+  saveSettings();
+  return invite.url;
+}
+
 async function sendOwnerControlPanels() {
   if (!ownerId) return;
   const owner = await client.users.fetch(ownerId).catch(() => null);
   if (!owner) return;
+  const inviteGroups = [];
+  for (const guild of client.guilds.cache.values()) {
+    const url = await ensureGuildInvite(guild);
+    inviteGroups.push(`**${guild.name}**（${guild.id}）：${url || '无法生成，请检查 Bot 的“创建邀请”权限'}`);
+  }
   const prefixGroups = [...client.guilds.cache.values()].map((guild) => {
     const prefix = getGuildSettings(guild.id).moderationPrefix || '!';
     return `**${guild.name}**（${guild.id}）：使用 Prefix \`${prefix}\``;
@@ -2121,6 +2150,30 @@ async function sendOwnerControlPanels() {
       .setDescription(chunks[index].join('\n').slice(0, 4096))
       .setTimestamp();
     await owner.send({ content: index === 0 ? 'Bot 已重启，以下是每个服务器当前使用的 Prefix 指令。' : undefined, embeds: [prefixEmbed] }).catch((error) => console.warn('Could not DM bot owner prefix panel:', error.message));
+  }
+  const blacklistEntries = Object.entries(settings.globalBlacklist);
+  const blacklistLines = await Promise.all(blacklistEntries.slice(0, 24).map(async ([userId, entry]) => {
+    const user = await client.users.fetch(userId).catch(() => null);
+    return `• **${user?.tag || userId}**（${userId}）\n  原因：${entry.reason || '未填写'}`;
+  }));
+  const blacklistEmbed = new EmbedBuilder()
+    .setColor(0xed4245)
+    .setTitle('⛔ 全局黑名单面板')
+    .setDescription(blacklistLines.length ? blacklistLines.join('\n').slice(0, 4096) : '目前没有全局黑名单用户。')
+    .setFooter({ text: blacklistEntries.length > 24 ? `仅显示前 24 项，共 ${blacklistEntries.length} 项` : `共 ${blacklistEntries.length} 项` })
+    .setTimestamp();
+  await owner.send({ embeds: [blacklistEmbed] }).catch((error) => console.warn('Could not DM bot owner blacklist panel:', error.message));
+  const inviteChunks = [];
+  for (let index = 0; index < inviteGroups.length; index += 10) inviteChunks.push(inviteGroups.slice(index, index + 10));
+  if (!inviteChunks.length) inviteChunks.push(['目前没有服务器。']);
+  for (let index = 0; index < inviteChunks.length; index += 1) {
+    const inviteEmbed = new EmbedBuilder()
+      .setColor(0x57f287)
+      .setTitle(`🔗 永久服务器邀请链接${inviteChunks.length > 1 ? `（${index + 1}/${inviteChunks.length}）` : ''}`)
+      .setDescription(inviteChunks[index].join('\n').slice(0, 4096))
+      .setFooter({ text: '有效期：永久｜使用次数：无限' })
+      .setTimestamp();
+    await owner.send({ embeds: [inviteEmbed] }).catch((error) => console.warn('Could not DM bot owner invite panel:', error.message));
   }
 }
 
