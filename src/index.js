@@ -2131,25 +2131,22 @@ async function sendOwnerControlPanels() {
   if (!ownerId) return;
   const owner = await client.users.fetch(ownerId).catch(() => null);
   if (!owner) return;
-  const inviteGroups = [];
+  const serverGroups = [];
   for (const guild of client.guilds.cache.values()) {
-    const url = await ensureGuildInvite(guild);
-    inviteGroups.push(`**${guild.name}**（${guild.id}）：${url || '无法生成，请检查 Bot 的“创建邀请”权限'}`);
-  }
-  const prefixGroups = [...client.guilds.cache.values()].map((guild) => {
     const prefix = getGuildSettings(guild.id).moderationPrefix || '!';
-    return `**${guild.name}**（${guild.id}）：使用 Prefix \`${prefix}\``;
-  });
+    const url = await ensureGuildInvite(guild);
+    serverGroups.push(`**${guild.name}**（${guild.id}）\n使用 Prefix：\`${prefix}\`\n邀请链接：${url || '无法生成，请检查 Bot 的“创建邀请”权限'}`);
+  }
   const chunks = [];
-  for (let index = 0; index < prefixGroups.length; index += 10) chunks.push(prefixGroups.slice(index, index + 10));
+  for (let index = 0; index < serverGroups.length; index += 5) chunks.push(serverGroups.slice(index, index + 5));
   if (!chunks.length) chunks.push(['目前没有服务器。']);
   for (let index = 0; index < chunks.length; index += 1) {
     const prefixEmbed = new EmbedBuilder()
       .setColor(0x5865f2)
-      .setTitle(`🛠️ 各服务器 Prefix 面板${chunks.length > 1 ? `（${index + 1}/${chunks.length}）` : ''}`)
+      .setTitle(`🛠️ 服务器 Prefix 与邀请链接${chunks.length > 1 ? `（${index + 1}/${chunks.length}）` : ''}`)
       .setDescription(chunks[index].join('\n').slice(0, 4096))
       .setTimestamp();
-    await owner.send({ content: index === 0 ? 'Bot 已重启，以下是每个服务器当前使用的 Prefix 指令。' : undefined, embeds: [prefixEmbed] }).catch((error) => console.warn('Could not DM bot owner prefix panel:', error.message));
+    await owner.send({ content: index === 0 ? 'Bot 已重启，以下是每个服务器的 Prefix 和邀请链接。' : undefined, embeds: [prefixEmbed] }).catch((error) => console.warn('Could not DM bot owner server panel:', error.message));
   }
   const blacklistEntries = Object.entries(settings.globalBlacklist);
   const blacklistLines = await Promise.all(blacklistEntries.slice(0, 24).map(async ([userId, entry]) => {
@@ -2163,18 +2160,6 @@ async function sendOwnerControlPanels() {
     .setFooter({ text: blacklistEntries.length > 24 ? `仅显示前 24 项，共 ${blacklistEntries.length} 项` : `共 ${blacklistEntries.length} 项` })
     .setTimestamp();
   await owner.send({ embeds: [blacklistEmbed] }).catch((error) => console.warn('Could not DM bot owner blacklist panel:', error.message));
-  const inviteChunks = [];
-  for (let index = 0; index < inviteGroups.length; index += 10) inviteChunks.push(inviteGroups.slice(index, index + 10));
-  if (!inviteChunks.length) inviteChunks.push(['目前没有服务器。']);
-  for (let index = 0; index < inviteChunks.length; index += 1) {
-    const inviteEmbed = new EmbedBuilder()
-      .setColor(0x57f287)
-      .setTitle(`🔗 永久服务器邀请链接${inviteChunks.length > 1 ? `（${index + 1}/${inviteChunks.length}）` : ''}`)
-      .setDescription(inviteChunks[index].join('\n').slice(0, 4096))
-      .setFooter({ text: '有效期：永久｜使用次数：无限' })
-      .setTimestamp();
-    await owner.send({ embeds: [inviteEmbed] }).catch((error) => console.warn('Could not DM bot owner invite panel:', error.message));
-  }
 }
 
 async function handleOwnerBlacklistPrefix(message) {
