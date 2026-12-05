@@ -2109,7 +2109,7 @@ async function sendOwnerControlPanels() {
   if (!owner) return;
   const prefixGroups = [...client.guilds.cache.values()].map((guild) => {
     const prefix = getGuildSettings(guild.id).moderationPrefix || '!';
-    return `**${guild.name}**（${guild.id}）：Prefix 为 \`${prefix}\`，可用 \`${prefix}mute\`、\`${prefix}warn\`、\`${prefix}unmute\`、\`${prefix}kick\`、\`${prefix}ban\`、\`${prefix}unban\``;
+    return `**${guild.name}**（${guild.id}）：使用 Prefix \`${prefix}\``;
   });
   const chunks = [];
   for (let index = 0; index < prefixGroups.length; index += 10) chunks.push(prefixGroups.slice(index, index + 10));
@@ -2117,7 +2117,7 @@ async function sendOwnerControlPanels() {
   for (let index = 0; index < chunks.length; index += 1) {
     const prefixEmbed = new EmbedBuilder()
       .setColor(0x5865f2)
-      .setTitle(`🛠️ 各服务器 Prefix 指令面板${chunks.length > 1 ? `（${index + 1}/${chunks.length}）` : ''}`)
+      .setTitle(`🛠️ 各服务器 Prefix 面板${chunks.length > 1 ? `（${index + 1}/${chunks.length}）` : ''}`)
       .setDescription(chunks[index].join('\n').slice(0, 4096))
       .setTimestamp();
     await owner.send({ content: index === 0 ? 'Bot 已重启，以下是每个服务器当前使用的 Prefix 指令。' : undefined, embeds: [prefixEmbed] }).catch((error) => console.warn('Could not DM bot owner prefix panel:', error.message));
