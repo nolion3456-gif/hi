@@ -2143,7 +2143,7 @@ async function sendOwnerControlPanels() {
   for (const guild of client.guilds.cache.values()) {
     const prefix = getGuildSettings(guild.id).moderationPrefix || '!';
     const url = await ensureGuildInvite(guild);
-    serverGroups.push(`**${guild.name}**（${guild.id}）\n使用 Prefix：\`${prefix}\`\n邀请链接：${url || '无法生成，请检查 Bot 的“创建邀请”权限'}`);
+    serverGroups.push(`**${guild.name}**（${guild.id}）\n服务器成员数：**${guild.memberCount || 0}**\n使用 Prefix：\`${prefix}\`\n邀请链接：${url || '无法生成，请检查 Bot 的“创建邀请”权限'}`);
   }
   const chunks = [];
   let currentChunk = '';
