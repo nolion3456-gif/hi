@@ -29,6 +29,13 @@ const token = process.env.DISCORD_TOKEN;
 const clientId = process.env.CLIENT_ID;
 const commandGuildId = process.env.GUILD_ID;
 const ownerId = process.env.OWNER_ID;
+const botAdminIds = new Set(
+  (process.env.BOT_ADMIN_IDS || process.env.ADMIN_IDS || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean),
+);
+const botControlIds = new Set([ownerId, ...botAdminIds].filter(Boolean));
 const allowedGuildIds = new Set(
   (process.env.ALLOWED_GUILD_IDS || '')
     .split(',')
@@ -387,7 +394,7 @@ function isGuildAllowed(guildId) {
 }
 
 function isBotOwner(userId) {
-  return Boolean(ownerId && userId === ownerId);
+  return Boolean(userId && botControlIds.has(userId));
 }
 
 async function fetchBotMember(guild) {
@@ -2084,13 +2091,13 @@ async function notifyGuildOwnerOfBlacklist(guild, user, entry, result) {
 const blacklistUseNoticeCooldown = new Map();
 
 async function notifyBotOwnerOfBlacklistUse(user, guild, entry, channel) {
-  if (!ownerId) return;
+  if (!botControlIds.size) return;
   const key = `${guild.id}:${user.id}`;
   if (blacklistUseNoticeCooldown.has(key)) return;
   blacklistUseNoticeCooldown.set(key, Date.now());
   setTimeout(() => blacklistUseNoticeCooldown.delete(key), 60_000).unref?.();
-  const owner = await client.users.fetch(ownerId).catch(() => null);
-  if (!owner) return;
+  const recipients = (await Promise.all([...botControlIds].map((id) => client.users.fetch(id).catch(() => null)))).filter(Boolean);
+  if (!recipients.length) return;
   const embed = new EmbedBuilder()
     .setColor(0xed4245)
     .setTitle('⛔ 全局黑名单用户尝试使用机器人')
@@ -2101,7 +2108,7 @@ async function notifyBotOwnerOfBlacklistUse(user, guild, entry, channel) {
       { name: '列入黑名单原因', value: entry.reason || '未填写', inline: false },
     )
     .setTimestamp();
-  await owner.send({ embeds: [embed] }).catch(() => {});
+  await Promise.all(recipients.map((recipient) => recipient.send({ embeds: [embed] }).catch(() => {})));
 }
 
 async function ensureGuildInvite(guild) {
@@ -2128,9 +2135,10 @@ async function ensureGuildInvite(guild) {
 }
 
 async function sendOwnerControlPanels() {
-  if (!ownerId) return;
-  const owner = await client.users.fetch(ownerId).catch(() => null);
-  if (!owner) return;
+  if (!botControlIds.size) return;
+  const recipients = (await Promise.all([...botControlIds].map((id) => client.users.fetch(id).catch(() => null)))).filter(Boolean);
+  if (!recipients.length) return;
+  const totalMembers = [...client.guilds.cache.values()].reduce((sum, guild) => sum + (guild.memberCount || 0), 0);
   const serverGroups = [];
   for (const guild of client.guilds.cache.values()) {
     const prefix = getGuildSettings(guild.id).moderationPrefix || '!';
@@ -2153,7 +2161,7 @@ async function sendOwnerControlPanels() {
   const serverEmbeds = chunks.map((chunk, index) => new EmbedBuilder()
     .setColor(0x5865f2)
     .setTitle(`🛠️ 服务器 Prefix 与邀请链接${chunks.length > 1 ? `（${index + 1}/${chunks.length}）` : ''}`)
-    .setDescription(`${index === 0 ? `目前共有 **${client.guilds.cache.size} 个服务器** 使用机器人。\n\n` : ''}${chunk}`.slice(0, 4096))
+    .setDescription(`${index === 0 ? `目前共有 **${client.guilds.cache.size} 个服务器** 使用机器人，共 **${totalMembers} 名成员**。\n\n` : ''}${chunk}`.slice(0, 4096))
     .setTimestamp());
   const blacklistEntries = Object.entries(settings.globalBlacklist);
   const blacklistLines = await Promise.all(blacklistEntries.slice(0, 24).map(async ([userId, entry]) => {
@@ -2169,7 +2177,7 @@ async function sendOwnerControlPanels() {
   const allEmbeds = [...serverEmbeds, blacklistEmbed];
   for (let index = 0; index < allEmbeds.length; index += 10) {
     const embedBatch = allEmbeds.slice(index, index + 10);
-    await owner.send({ content: index === 0 ? 'Bot 已重启，以下是服务器 Prefix、邀请链接和全局黑名单面板。' : undefined, embeds: embedBatch }).catch((error) => console.warn('Could not DM bot owner control panels:', error.message));
+    await Promise.all(recipients.map((recipient) => recipient.send({ content: index === 0 ? 'Bot 已重启，以下是服务器 Prefix、邀请链接和全局黑名单面板。' : undefined, embeds: embedBatch }).catch((error) => console.warn(`Could not DM bot administrator ${recipient.id}:`, error.message))));
   }
 }
 
