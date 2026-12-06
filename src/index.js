@@ -1683,7 +1683,7 @@ const commandLocalizations = {
 
 function localizeCommand(command) {
   const names = commandLocalizations[command.name];
-  return names ? command.setNameLocalizations({ 'zh-CN': names[0], 'zh-TW': names[1], 'en-US': names[2] }) : command;
+  return names ? command.setNameLocalizations({ 'zh-CN': names[0], 'zh-TW': names[1], 'en-US': names[2], 'en-GB': names[2] }) : command;
 }
 
 function canonicalCommandName(name) {
