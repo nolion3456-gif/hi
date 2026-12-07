@@ -361,10 +361,10 @@ Prefix 指令与斜杠指令使用相同的权限、日志、审核日志原因�
 机器人拥有者和 `BOT_ADMIN_IDS` 中的机器人管理员还可以使用：
 
 ```text
-.restart
+.resend
 ```
 
-`.restart` 会先保存设置并退出当前进程，由 Bot-Hosting.net 自动重新启动 Bot。机器人拥有者也可以直接私讯 Bot 使用 `.blacklist`、`.unblacklist` 和 `.restart`；私讯中只有 `OWNER_ID` 可以使用这些控制指令。
+`.resend` 只会重新发送一次服务器数量、总成员数、各服务器 Prefix、邀请链接和全局黑名单面板，不会重启或退出 Bot。机器人拥有者也可以直接私讯 Bot 使用 `.blacklist`、`.unblacklist` 和 `.resend`；私讯中只有 `OWNER_ID` 可以使用这些控制指令。
 
 ## 权限限制
 

@@ -2,7 +2,6 @@ require('dotenv').config();
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
 const {
   ActionRowBuilder,
   ButtonBuilder,
@@ -2139,7 +2138,7 @@ async function ensureGuildInvite(guild) {
   return invite.url;
 }
 
-async function sendOwnerControlPanels() {
+async function sendOwnerControlPanels(notice = 'Bot 已重启，以下是服务器 Prefix、邀请链接和全局黑名单面板。') {
   if (!botControlIds.size) return;
   const recipients = (await Promise.all([...botControlIds].map((id) => client.users.fetch(id).catch(() => null)))).filter(Boolean);
   if (!recipients.length) return;
@@ -2182,7 +2181,7 @@ async function sendOwnerControlPanels() {
   const allEmbeds = [...serverEmbeds, blacklistEmbed];
   for (let index = 0; index < allEmbeds.length; index += 10) {
     const embedBatch = allEmbeds.slice(index, index + 10);
-    await Promise.all(recipients.map((recipient) => recipient.send({ content: index === 0 ? 'Bot 已重启，以下是服务器 Prefix、邀请链接和全局黑名单面板。' : undefined, embeds: embedBatch }).catch((error) => console.warn(`Could not DM bot administrator ${recipient.id}:`, error.message))));
+    await Promise.all(recipients.map((recipient) => recipient.send({ content: index === 0 ? notice : undefined, embeds: embedBatch }).catch((error) => console.warn(`Could not DM bot administrator ${recipient.id}:`, error.message))));
   }
 }
 
@@ -2190,27 +2189,13 @@ async function handleOwnerBlacklistPrefix(message) {
   if (!message.content.startsWith('.')) return false;
   const parts = message.content.slice(1).trim().split(/\s+/);
   const action = parts.shift()?.toLowerCase();
-  if (!['blacklist', 'unblacklist', 'restart'].includes(action)) return false;
+  if (!['blacklist', 'unblacklist', 'resend'].includes(action)) return false;
   const isDirectMessage = !message.guild;
   if (!isDirectMessage) await message.delete().catch(() => {});
   if (!isBotOwner(message.author.id) || (isDirectMessage && message.author.id !== ownerId)) return true;
-  if (action === 'restart') {
-    await message.channel.send('正在重启机器人，请稍候。').catch(() => {});
-    setTimeout(async () => {
-      if (shuttingDown) return;
-      shuttingDown = true;
-      try { saveSettings(); } catch (error) { console.error('Could not save data before prefix restart:', error); }
-      await client.destroy().catch((error) => console.error('Could not close Discord client before prefix restart:', error));
-      const entryPoint = path.resolve(process.argv[1] || path.join(__dirname, 'index.js'));
-      const child = spawn(process.execPath, [entryPoint, ...process.argv.slice(2)], {
-        cwd: process.cwd(),
-        env: { ...process.env },
-        detached: true,
-        stdio: 'ignore',
-      });
-      child.unref();
-      process.exit(0);
-    }, 500);
+  if (action === 'resend') {
+    await sendOwnerControlPanels('已重新发送服务器 Prefix、邀请链接和全局黑名单面板。');
+    await message.channel.send('已重新发送控制面板。').catch(() => {});
     return true;
   }
   const userId = parts.shift();
