@@ -2,6 +2,7 @@ require('dotenv').config();
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const {
   ActionRowBuilder,
   ButtonBuilder,
@@ -2200,6 +2201,14 @@ async function handleOwnerBlacklistPrefix(message) {
       shuttingDown = true;
       try { saveSettings(); } catch (error) { console.error('Could not save data before prefix restart:', error); }
       await client.destroy().catch((error) => console.error('Could not close Discord client before prefix restart:', error));
+      const entryPoint = path.resolve(process.argv[1] || path.join(__dirname, 'index.js'));
+      const child = spawn(process.execPath, [entryPoint, ...process.argv.slice(2)], {
+        cwd: process.cwd(),
+        env: { ...process.env },
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.unref();
       process.exit(0);
     }, 500);
     return true;
