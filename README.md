@@ -358,6 +358,14 @@ Bot 需要 `Moderate Members`、`Kick Members`、`Ban Members`、`View Channels`
 
 Prefix 指令与斜杠指令使用相同的权限、日志、审核日志原因和私讯通知逻辑；只有拥有“管理服务器”权限的成员可以使用。置底不再支持 Prefix。由于 Prefix 需要读取消息内容，请在 Discord Developer Portal 的 Bot 设置中开启 **Message Content Intent**；Bot 也需要开启 `Guild Messages` Gateway Intent。
 
+机器人拥有者和 `BOT_ADMIN_IDS` 中的机器人管理员还可以使用：
+
+```text
+.restart
+```
+
+`.restart` 会先保存设置并退出当前进程，由 Bot-Hosting.net 自动重新启动 Bot。机器人拥有者也可以直接私讯 Bot 使用 `.blacklist`、`.unblacklist` 和 `.restart`；私讯中只有 `OWNER_ID` 可以使用这些控制指令。
+
 ## 权限限制
 
 在托管平台的环境变量中设置：

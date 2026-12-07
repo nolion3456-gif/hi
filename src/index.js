@@ -1856,9 +1856,10 @@ async function handleAutoReactionMessage(message) {
 }
 
 client.on(Events.MessageCreate, (message) => {
-  if (!message.guild || message.author.bot) return;
+  if (message.author.bot) return;
   handleOwnerBlacklistPrefix(message).then((handled) => {
     if (handled) return;
+    if (!message.guild) return;
     if (isGlobalBlacklisted(message.author.id)) {
       notifyBotOwnerOfBlacklistUse(message.author, message.guild, getGlobalBlacklistEntry(message.author.id), message.channel).catch((error) => console.error('Could not notify bot owner of blacklist use:', error));
       return;
@@ -2188,9 +2189,21 @@ async function handleOwnerBlacklistPrefix(message) {
   if (!message.content.startsWith('.')) return false;
   const parts = message.content.slice(1).trim().split(/\s+/);
   const action = parts.shift()?.toLowerCase();
-  if (!['blacklist', 'unblacklist'].includes(action)) return false;
-  await message.delete().catch(() => {});
-  if (!isBotOwner(message.author.id)) return true;
+  if (!['blacklist', 'unblacklist', 'restart'].includes(action)) return false;
+  const isDirectMessage = !message.guild;
+  if (!isDirectMessage) await message.delete().catch(() => {});
+  if (!isBotOwner(message.author.id) || (isDirectMessage && message.author.id !== ownerId)) return true;
+  if (action === 'restart') {
+    await message.channel.send('正在重启机器人，请稍候。').catch(() => {});
+    setTimeout(async () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      try { saveSettings(); } catch (error) { console.error('Could not save data before prefix restart:', error); }
+      await client.destroy().catch((error) => console.error('Could not close Discord client before prefix restart:', error));
+      process.exit(0);
+    }, 500);
+    return true;
+  }
   const userId = parts.shift();
   if (!/^\d{15,25}$/.test(userId || '')) {
     await message.channel.send('用法：`.blacklist 用户ID 原因` 或 `.unblacklist 用户ID`').then((sent) => setTimeout(() => sent.delete().catch(() => {}), 8_000)).catch(() => {});
