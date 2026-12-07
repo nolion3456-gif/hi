@@ -2115,7 +2115,10 @@ async function ensureGuildInvite(guild) {
   const saved = settings.botInvites[guild.id];
   if (saved?.url) {
     const existing = await client.fetchInvite(saved.url).catch(() => null);
-    if (existing?.guild?.id === guild.id && existing.maxAge === 0 && existing.maxUses === 0) return saved.url;
+    const belongsToGuild = !existing?.guild?.id || existing.guild.id === guild.id;
+    const permanent = existing?.maxAge === undefined || existing.maxAge === null || existing.maxAge === 0;
+    const unlimited = existing?.maxUses === undefined || existing.maxUses === null || existing.maxUses === 0;
+    if (existing && belongsToGuild && permanent && unlimited) return saved.url;
   }
   const botMember = await fetchBotMember(guild);
   if (!botMember) return null;
