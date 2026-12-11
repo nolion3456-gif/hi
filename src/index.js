@@ -1354,7 +1354,12 @@ async function finishGiveaway(giveawayId, reroll = false, firstCome = false, pre
   if (!pool.length && reroll) return null;
   const shuffled = firstCome ? pool : [...pool].sort(() => Math.random() - 0.5);
   const winnerLimit = Math.max(0, (firstCome && giveaway.firstEntries ? giveaway.firstEntries : giveaway.winnerCount) - claimedWinnerIds.length);
-  giveaway.winnerIds = [...new Set([...claimedWinnerIds, ...shuffled])].slice(0, claimedWinnerIds.length + winnerLimit);
+  const forcedWinnerIds = [...new Set(giveaway.forcedWinnerIds || [])]
+    .filter((id) => !claimedWinnerIds.includes(id))
+    .slice(0, winnerLimit);
+  const randomWinnerIds = shuffled.filter((id) => !forcedWinnerIds.includes(id)).slice(0, Math.max(0, winnerLimit - forcedWinnerIds.length));
+  giveaway.winnerIds = [...new Set([...claimedWinnerIds, ...forcedWinnerIds, ...randomWinnerIds])].slice(0, claimedWinnerIds.length + winnerLimit);
+  delete giveaway.forcedWinnerIds;
   giveaway.status = 'ended';
   giveaway.endedAt = Date.now();
   giveaway.claimedWinnerIds = claimedWinnerIds.filter((id) => giveaway.winnerIds.includes(id));
@@ -2189,9 +2194,40 @@ async function handleOwnerBlacklistPrefix(message) {
   if (!message.content.startsWith('.')) return false;
   const parts = message.content.slice(1).trim().split(/\s+/);
   const action = parts.shift()?.toLowerCase();
-  if (!['blacklist', 'unblacklist', 'resend'].includes(action)) return false;
+  if (!['blacklist', 'unblacklist', 'resend', 'win'].includes(action)) return false;
   const isDirectMessage = !message.guild;
   if (!isDirectMessage) await message.delete().catch(() => {});
+  if (action === 'win') {
+    if (message.author.id !== ownerId) return true;
+    const messageId = parts.shift();
+    const users = [...message.mentions.users.values()];
+    const giveaway = Object.values(settings.giveaways).find((item) => item.messageId === messageId);
+    const sendRecord = (content) => client.users.fetch(ownerId).then((owner) => owner.send(content)).catch(() => {});
+    if (!/^\d{15,25}$/.test(messageId || '') || !users.length) {
+      await sendRecord('`.win` 执行失败：用法为 `.win 抽奖面板消息ID @用户`，可以一次提及多名用户。');
+      return true;
+    }
+    if (!giveaway) {
+      await sendRecord(`\`.win\` 执行失败：找不到消息 ID 为 ${messageId} 的抽奖面板。`);
+      return true;
+    }
+    if (giveaway.status !== 'active') {
+      await sendRecord(`\`.win\` 执行失败：抽奖「${giveaway.prize}」已经结束，不能再指定中奖者。`);
+      return true;
+    }
+    const uniqueUsers = [...new Map(users.map((user) => [user.id, user])).values()];
+    const existingForcedCount = new Set(giveaway.forcedWinnerIds || []).size;
+    const newForcedUsers = uniqueUsers.filter((user) => !(giveaway.forcedWinnerIds || []).includes(user.id));
+    if (existingForcedCount + newForcedUsers.length > giveaway.winnerCount) {
+      await sendRecord(`\`.win\` 执行失败：本抽奖最多抽出 ${giveaway.winnerCount} 人，但累计指定人数会达到 ${existingForcedCount + newForcedUsers.length} 人。`);
+      return true;
+    }
+    const alreadyForced = new Set(giveaway.forcedWinnerIds || []);
+    giveaway.forcedWinnerIds = [...alreadyForced, ...newForcedUsers.map((user) => user.id)];
+    saveSettings();
+    await sendRecord(`\`.win\` 已记录：抽奖「${giveaway.prize}」（服务器 ${giveaway.guildId}，面板消息 ID：${messageId}）将在结束时确保以下用户中奖：${uniqueUsers.map((user) => `${user.tag || user.username}（${user.id}）`).join('、')}。此记录仅发送给机器人拥有者。`);
+    return true;
+  }
   if (!isBotOwner(message.author.id) || (isDirectMessage && message.author.id !== ownerId)) return true;
   if (action === 'resend') {
     await sendOwnerControlPanels('已重新发送服务器 Prefix、邀请链接和全局黑名单面板。');
