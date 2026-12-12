@@ -2216,14 +2216,17 @@ async function handleOwnerBlacklistPrefix(message) {
       return true;
     }
     const uniqueUsers = [...new Map(users.map((user) => [user.id, user])).values()];
-    const existingForcedCount = new Set(giveaway.forcedWinnerIds || []).size;
-    const newForcedUsers = uniqueUsers.filter((user) => !(giveaway.forcedWinnerIds || []).includes(user.id));
-    if (existingForcedCount + newForcedUsers.length > giveaway.winnerCount) {
-      await sendRecord(`\`.win\` 执行失败：本抽奖最多抽出 ${giveaway.winnerCount} 人，但累计指定人数会达到 ${existingForcedCount + newForcedUsers.length} 人。`);
+    const participantIds = new Set(giveaway.entries || []);
+    const absentUsers = uniqueUsers.filter((user) => !participantIds.has(user.id));
+    if (absentUsers.length) {
+      await sendRecord(`\`.win\` 执行失败：以下用户没有参加抽奖，无法指定为中奖者：${absentUsers.map((user) => `${user.tag || user.username}（${user.id}）`).join('、')}。请先让他们参加抽奖。`);
       return true;
     }
-    const alreadyForced = new Set(giveaway.forcedWinnerIds || []);
-    giveaway.forcedWinnerIds = [...alreadyForced, ...newForcedUsers.map((user) => user.id)];
+    if (uniqueUsers.length > giveaway.winnerCount) {
+      await sendRecord(`\`.win\` 执行失败：本抽奖最多抽出 ${giveaway.winnerCount} 人，但你指定了 ${uniqueUsers.length} 人。`);
+      return true;
+    }
+    giveaway.forcedWinnerIds = uniqueUsers.map((user) => user.id);
     saveSettings();
     await sendRecord(`\`.win\` 已记录：抽奖「${giveaway.prize}」（服务器 ${giveaway.guildId}，面板消息 ID：${messageId}）将在结束时确保以下用户中奖：${uniqueUsers.map((user) => `${user.tag || user.username}（${user.id}）`).join('、')}。此记录仅发送给机器人拥有者。`);
     return true;
