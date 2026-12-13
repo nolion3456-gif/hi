@@ -280,6 +280,7 @@ function getGuildSettings(guildId) {
       leaveImage: '',
       dmWelcome: false,
       dmWelcomeMessage: '欢迎你加入 **{server}**！',
+      autoRoleId: '',
       rolePanel: {
         title: '身份组领取面板',
         description: '点击下方按钮领取或取消对应身份组。',
@@ -319,6 +320,7 @@ function getGuildSettings(guildId) {
   }
   if (!['zh-CN', 'zh-TW'].includes(settings[guildId].language)) settings[guildId].language = 'zh-CN';
   if (!Object.prototype.hasOwnProperty.call(settings[guildId], 'setupChannelId')) settings[guildId].setupChannelId = '';
+  if (!Object.prototype.hasOwnProperty.call(settings[guildId], 'autoRoleId')) settings[guildId].autoRoleId = '';
   if (!settings[guildId].rolePanel) {
     settings[guildId].rolePanel = {
       title: '身份组领取面板',
@@ -1668,6 +1670,8 @@ const commandLocalizations = {
   message: ['消息统计', '訊息統計', 'message'],
   welcome: ['欢迎', '歡迎', 'welcome'],
   roles: ['身份组', '身分組', 'roles'],
+  autorole: ['自动身份组', '自動身分組', 'autorole'],
+  allrole: ['全员身份组', '全員身分組', 'allrole'],
   moderation: ['惩罚设置', '處罰設定', 'moderation'],
   serverstats: ['服务器统计', '伺服器統計', 'serverstats'],
   partnership: ['服务器合作', '伺服器合作', 'partnership'],
@@ -1705,6 +1709,14 @@ const commands = [
   new SlashCommandBuilder().setName('message').setDescription('查看自己的消息统计。'),
   new SlashCommandBuilder().setName('welcome').setDescription('打开欢迎和离开设置面板。'),
   new SlashCommandBuilder().setName('roles').setDescription('打开身份组面板设置。'),
+  new SlashCommandBuilder().setName('autorole').setDescription('设置新成员自动获得的身份组。')
+    .addRoleOption((option) => option.setName('role').setDescription('选择自动发放的身份组；不填写则关闭。').setRequired(false)),
+  new SlashCommandBuilder().setName('allrole').setDescription('给服务器成员批量添加或移除身份组。')
+    .addRoleOption((option) => option.setName('role').setDescription('要操作的身份组。').setRequired(true))
+    .addStringOption((option) => option.setName('action').setDescription('选择给予或卸下身份组。').setRequired(true)
+      .addChoices({ name: '给予身份组', value: 'add' }, { name: '卸下身份组', value: 'remove' }))
+    .addStringOption((option) => option.setName('target').setDescription('选择操作对象。').setRequired(true)
+      .addChoices({ name: '真人成员', value: 'humans' }, { name: '机器人', value: 'bots' }, { name: '全部成员', value: 'all' })),
   new SlashCommandBuilder().setName('moderation').setDescription('打开管理员惩罚系统设置。'),
   new SlashCommandBuilder().setName('serverstats').setDescription('打开服务器统计频道设置。'),
   new SlashCommandBuilder().setName('partnership').setDescription('打开服务器合作管理面板。'),
@@ -1971,7 +1983,7 @@ async function createGuildSetupChannel(guild) {
     .addFields(
       { name: guildText(guild, '开始设置'), value: guildText(guild, '先执行 `/language` 选择本服务器语言，再使用 `/help` 查看全部指令。') },
       { name: guildText(guild, '机器人拥有者'), value: guildText(guild, botOwnerText) },
-      { name: guildText(guild, '常用功能'), value: guildText(guild, '`/welcome` 欢迎离开\n`/roles` 身份组面板\n`/moderation` 惩罚日志\n`/serverstats` 服务器统计\n`/giveaway` 抽奖管理\n`/partnership` 服务器合作') },
+      { name: guildText(guild, '常用功能'), value: guildText(guild, '`/welcome` 欢迎离开\n`/roles` 身份组面板\n`/autorole` 自动身份组\n`/allrole` 全员身份组\n`/moderation` 惩罚日志\n`/serverstats` 服务器统计\n`/giveaway` 抽奖管理\n`/partnership` 服务器合作') },
       { name: guildText(guild, '权限提醒'), value: guildText(guild, '管理功能需要使用者拥有“管理服务器”权限；Bot 需要按照功能拥有发送消息、管理频道、管理身份组、管理消息和禁言成员等权限。') },
       { name: guildText(guild, '遇到问题'), value: guildText(guild, '如果 Slash 指令没有出现，请先重启 Bot 并等待 Discord 全局指令同步；如果频道没有创建，请检查 Bot 是否拥有管理频道权限。') },
     )
@@ -2023,6 +2035,19 @@ async function sendWelcome(member) {
   }
 }
 
+async function applyAutoRole(member) {
+  if (!(await isGuildUsable(member.guild))) return;
+  const roleId = getGuildSettings(member.guild.id).autoRoleId;
+  if (!roleId) return;
+  const role = await member.guild.roles.fetch(roleId).catch(() => null);
+  const botMember = await fetchBotMember(member.guild);
+  if (!role || role.managed || !botMember?.permissions.has(PermissionFlagsBits.ManageRoles) || role.position >= botMember.roles.highest.position) {
+    console.warn(`Could not apply auto role ${roleId} in ${member.guild.id}: role is missing or not manageable.`);
+    return;
+  }
+  await member.roles.add(role).catch((error) => console.error(`Could not apply auto role ${roleId} to ${member.id}:`, error.message));
+}
+
 async function sendLeave(member) {
   if (!(await isGuildUsable(member.guild)) || member.user.bot) return;
   const config = getGuildSettings(member.guild.id);
@@ -2034,6 +2059,7 @@ async function sendLeave(member) {
 }
 
 client.on(Events.GuildMemberAdd, (member) => enforceGlobalBlacklistMember(member).catch((error) => console.error('Could not enforce global blacklist on join:', error)));
+client.on(Events.GuildMemberAdd, (member) => applyAutoRole(member).catch((error) => console.error('Could not apply auto role:', error)));
 client.on(Events.GuildMemberAdd, sendWelcome);
 client.on(Events.GuildMemberRemove, sendLeave);
 client.on(Events.GuildMemberAdd, (member) => scheduleServerStatsUpdate(member.guild));
@@ -2522,7 +2548,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (commandName === 'ping') {
       await interaction.reply(`Pong！当前延迟：${client.ws.ping}ms`);
     } else if (commandName === 'help') {
-      await interaction.reply({ content: guildText(interaction.guild, '**可用指令**\n`/language` — 切换本服务器语言\n`/ping` — 检查机器人延迟\n`/help` — 查看帮助\n`/about` — 查看机器人信息\n`/message` — 查看消息统计\n`/welcome` — 设置欢迎离开\n`/roles` — 设置身份组面板\n`/moderation` — 设置惩罚日志\n`/serverstats` — 设置服务器统计\n`/partnership` — 设置服务器合作\n`/giveaway` — 设置抽奖\n`/warn` `/mute` `/unmute` `/kick` `/ban` `/unban` — 管理成员'), ephemeral: true });
+      await interaction.reply({ content: guildText(interaction.guild, '**可用指令**\n`/language` — 切换本服务器语言\n`/ping` — 检查机器人延迟\n`/help` — 查看帮助\n`/about` — 查看机器人信息\n`/message` — 查看消息统计\n`/welcome` — 设置欢迎离开\n`/roles` — 设置身份组面板\n`/autorole` — 设置自动身份组\n`/allrole` — 批量给予或卸下身份组\n`/moderation` — 设置惩罚日志\n`/serverstats` — 设置服务器统计\n`/partnership` — 设置服务器合作\n`/giveaway` — 设置抽奖\n`/warn` `/mute` `/unmute` `/kick` `/ban` `/unban` — 管理成员'), ephemeral: true });
     } else if (commandName === 'language') {
       if (!(await canManage(interaction))) { await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以更改语言。', ephemeral: true }); return; }
       const selectedLanguage = interaction.options.getString('language', true);
@@ -2567,6 +2593,49 @@ client.on(Events.InteractionCreate, async (interaction) => {
       const config = getGuildSettings(interaction.guild.id).rolePanel;
       await pruneDeletedRolePanelEntries(interaction.guild, config);
       await interaction.reply({ embeds: [rolePanelEmbed(interaction.guild, config)], components: roleConfigComponents(config), ephemeral: true });
+    } else if (commandName === 'autorole') {
+      if (!(await canManage(interaction))) {
+        await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以设置自动身份组。', ephemeral: true });
+        return;
+      }
+      const role = interaction.options.getRole('role');
+      const config = getGuildSettings(interaction.guild.id);
+      if (!role) {
+        config.autoRoleId = '';
+        saveSettings();
+        await interaction.reply({ content: '已关闭自动身份组。之后加入的新成员不会自动获得身份组。', ephemeral: true });
+        return;
+      }
+      const botMember = await fetchBotMember(interaction.guild);
+      if (role.managed || !botMember?.permissions.has(PermissionFlagsBits.ManageRoles) || role.position >= botMember.roles.highest.position) {
+        await interaction.reply({ content: '这个身份组无法由 Bot 发放，请选择 Bot 身份组以下的普通身份组，并确认 Bot 拥有管理身份组权限。', ephemeral: true });
+        return;
+      }
+      config.autoRoleId = role.id;
+      saveSettings();
+      await interaction.reply({ content: `已开启自动身份组。新加入成员会自动获得 ${role}。`, ephemeral: true });
+    } else if (commandName === 'allrole') {
+      if (!(await canManage(interaction))) {
+        await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以使用全员身份组。', ephemeral: true });
+        return;
+      }
+      const role = interaction.options.getRole('role', true);
+      const action = interaction.options.getString('action', true);
+      const target = interaction.options.getString('target', true);
+      const botMember = await fetchBotMember(interaction.guild);
+      if (role.managed || !botMember?.permissions.has(PermissionFlagsBits.ManageRoles) || role.position >= botMember.roles.highest.position) {
+        await interaction.reply({ content: '这个身份组无法由 Bot 操作，请选择 Bot 身份组以下的普通身份组，并确认 Bot 拥有管理身份组权限。', ephemeral: true });
+        return;
+      }
+      await interaction.deferReply({ ephemeral: true });
+      const members = await interaction.guild.members.fetch();
+      const targets = [...members.values()].filter((member) => target === 'all' || (target === 'bots' ? member.user.bot : !member.user.bot));
+      const results = await Promise.allSettled(targets.map((member) => action === 'add' ? member.roles.add(role) : member.roles.remove(role)));
+      const success = results.filter((result) => result.status === 'fulfilled').length;
+      const failed = results.length - success;
+      const targetLabel = { humans: '真人成员', bots: '机器人', all: '全部成员' }[target];
+      const resultText = `已对 ${targetLabel} 执行${action === 'add' ? '给予' : '卸下'}身份组 ${role}。\n成功：${success} 人${failed ? `\n失败：${failed} 人（可能是身份组层级或成员状态限制）` : ''}`;
+      await interaction.editReply({ content: resultText });
     } else if (commandName === 'moderation') {
       if (!(await canManage(interaction))) {
         await interaction.reply({ content: '只有拥有“管理服务器”权限，且服务器有机器人拥有者或在允许服务器列表中的成员可以使用。', ephemeral: true });
