@@ -3163,7 +3163,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
     return;
   }
 
-  if (!(await canManage(interaction))) {
+  const isPublicRoleInteraction = (interaction.isButton() && interaction.customId.startsWith('role_toggle:'))
+    || (interaction.isStringSelectMenu() && interaction.customId === 'role_select');
+  if (!(await canManage(interaction)) && !isPublicRoleInteraction) {
     await interaction.reply({ content: '只有授权用户可以操作这个设置面板。', ephemeral: true }).catch(() => {});
     return;
   }
