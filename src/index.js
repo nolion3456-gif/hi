@@ -1519,6 +1519,47 @@ async function publishAnnouncement(interaction, type) {
   }
 }
 
+async function publishAnnouncementFromOptions(interaction, type) {
+  const content = interaction.options.getString('content', true).trim();
+  const replyId = interaction.options.getString('reply_id')?.trim() || '';
+  const mention = interaction.options.getBoolean('mention') || false;
+  let referenceMessage = null;
+  if (replyId) {
+    if (!/^\d{15,25}$/.test(replyId)) {
+      await interaction.reply({ content: '消息 ID 格式无效；请填写 15 至 25 位 Discord 消息 ID，或留空。', ephemeral: true });
+      return;
+    }
+    referenceMessage = await interaction.channel.messages.fetch(replyId).catch(() => null);
+    if (!referenceMessage) {
+      await interaction.reply({ content: '找不到这个频道中的消息，公告没有发送。', ephemeral: true });
+      return;
+    }
+  }
+  const payload = {
+    allowedMentions: { parse: ['users', 'roles', 'everyone'], repliedUser: Boolean(referenceMessage && mention) },
+  };
+  if (type === 'embed') {
+    const color = parseAnnounceColor(interaction.options.getString('color'));
+    if (color === null) {
+      await interaction.reply({ content: '颜色格式无效，请填写 6 位十六进制颜色，例如 `5865F2`。', ephemeral: true });
+      return;
+    }
+    payload.embeds = [new EmbedBuilder().setDescription(content).setColor(color)];
+  } else {
+    payload.content = content;
+  }
+  if (referenceMessage) payload.reply = { messageReference: referenceMessage.id, failIfNotExists: false };
+  try {
+    await interaction.reply({ content: '发送成功，内容将公开发布到当前频道。', ephemeral: true });
+    const sent = await interaction.channel.send(payload);
+    return sent;
+  } catch (error) {
+    console.error('Could not publish direct announcement:', error);
+    await interaction.followUp({ content: '公开发送失败，请检查 Bot 的发送消息、嵌入链接和查看频道权限。', ephemeral: true }).catch(() => {});
+    return null;
+  }
+}
+
 function partnerId() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -1676,6 +1717,7 @@ const commandLocalizations = {
   serverstats: ['服务器统计', '伺服器統計', 'serverstats'],
   partnership: ['服务器合作', '伺服器合作', 'partnership'],
   announce: ['公告代发', '公告代發', 'announce'],
+  say: ['发送文字', '發送文字', 'say'],
   sticky: ['置底', '置底', 'sticky'],
   giveaway: ['抽奖', '抽獎', 'giveaway'],
   guessnumber: ['猜数字', '猜數字', 'guessnumber'],
@@ -1720,7 +1762,15 @@ const commands = [
   new SlashCommandBuilder().setName('moderation').setDescription('打开管理员惩罚系统设置。'),
   new SlashCommandBuilder().setName('serverstats').setDescription('打开服务器统计频道设置。'),
   new SlashCommandBuilder().setName('partnership').setDescription('打开服务器合作管理面板。'),
-  new SlashCommandBuilder().setName('announce').setDescription('打开机器人代发公告面板。'),
+  new SlashCommandBuilder().setName('say').setDescription('让机器人发送普通文字。')
+    .addStringOption((option) => option.setName('content').setDescription('要发送的文字。').setRequired(true))
+    .addStringOption((option) => option.setName('reply_id').setDescription('要回复的消息 ID，可不填。').setRequired(false))
+    .addBooleanOption((option) => option.setName('mention').setDescription('是否 @ 原消息作者。').setRequired(false)),
+  new SlashCommandBuilder().setName('announce').setDescription('让机器人发送 Embed 面板。')
+    .addStringOption((option) => option.setName('content').setDescription('面板中要发送的内容。').setRequired(true))
+    .addStringOption((option) => option.setName('color').setDescription('面板颜色，例如 5865F2，可不填。').setRequired(false))
+    .addStringOption((option) => option.setName('reply_id').setDescription('要回复的消息 ID，可不填。').setRequired(false))
+    .addBooleanOption((option) => option.setName('mention').setDescription('是否 @ 原消息作者。').setRequired(false)),
   new SlashCommandBuilder()
     .setName('sticky').setDescription('设置或取消频道置底消息。')
     .addSubcommand((subcommand) => subcommand.setName('set').setDescription('设置置底消息。')
@@ -1983,7 +2033,7 @@ async function createGuildSetupChannel(guild) {
     .addFields(
       { name: guildText(guild, '开始设置'), value: guildText(guild, '先执行 `/language` 选择本服务器语言，再使用 `/help` 查看全部指令。') },
       { name: guildText(guild, '机器人拥有者'), value: guildText(guild, botOwnerText) },
-      { name: guildText(guild, '常用功能'), value: guildText(guild, '`/welcome` 欢迎离开\n`/roles` 身份组面板\n`/autorole` 自动身份组\n`/allrole` 全员身份组\n`/moderation` 惩罚日志\n`/serverstats` 服务器统计\n`/giveaway` 抽奖管理\n`/partnership` 服务器合作') },
+      { name: guildText(guild, '常用功能'), value: guildText(guild, '`/welcome` 欢迎离开\n`/roles` 身份组面板\n`/autorole` 自动身份组\n`/allrole` 全员身份组\n`/say` 发送普通文字\n`/announce` 发送 Embed 面板\n`/moderation` 惩罚日志\n`/serverstats` 服务器统计\n`/giveaway` 抽奖管理\n`/partnership` 服务器合作') },
       { name: guildText(guild, '权限提醒'), value: guildText(guild, '管理功能需要使用者拥有“管理服务器”权限；Bot 需要按照功能拥有发送消息、管理频道、管理身份组、管理消息和禁言成员等权限。') },
       { name: guildText(guild, '遇到问题'), value: guildText(guild, '如果 Slash 指令没有出现，请先重启 Bot 并等待 Discord 全局指令同步；如果频道没有创建，请检查 Bot 是否拥有管理频道权限。') },
     )
@@ -2548,7 +2598,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (commandName === 'ping') {
       await interaction.reply(`Pong！当前延迟：${client.ws.ping}ms`);
     } else if (commandName === 'help') {
-      await interaction.reply({ content: guildText(interaction.guild, '**可用指令**\n`/language` — 切换本服务器语言\n`/ping` — 检查机器人延迟\n`/help` — 查看帮助\n`/about` — 查看机器人信息\n`/message` — 查看消息统计\n`/welcome` — 设置欢迎离开\n`/roles` — 设置身份组面板\n`/autorole` — 设置自动身份组\n`/allrole` — 批量给予或卸下身份组\n`/moderation` — 设置惩罚日志\n`/serverstats` — 设置服务器统计\n`/partnership` — 设置服务器合作\n`/giveaway` — 设置抽奖\n`/warn` `/mute` `/unmute` `/kick` `/ban` `/unban` — 管理成员'), ephemeral: true });
+      await interaction.reply({ content: guildText(interaction.guild, '**可用指令**\n`/language` — 切换本服务器语言\n`/ping` — 检查机器人延迟\n`/help` — 查看帮助\n`/about` — 查看机器人信息\n`/message` — 查看消息统计\n`/welcome` — 设置欢迎离开\n`/roles` — 设置身份组面板\n`/autorole` — 设置自动身份组\n`/allrole` — 批量给予或卸下身份组\n`/say` — 发送普通文字\n`/announce` — 发送 Embed 面板\n`/moderation` — 设置惩罚日志\n`/serverstats` — 设置服务器统计\n`/partnership` — 设置服务器合作\n`/giveaway` — 设置抽奖\n`/warn` `/mute` `/unmute` `/kick` `/ban` `/unban` — 管理成员'), ephemeral: true });
     } else if (commandName === 'language') {
       if (!(await canManage(interaction))) { await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以更改语言。', ephemeral: true }); return; }
       const selectedLanguage = interaction.options.getString('language', true);
@@ -2657,12 +2707,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
       const config = getGuildSettings(interaction.guild.id);
       await interaction.reply({ embeds: [partnerAdminEmbed(interaction.guild, config)], components: partnerAdminComponents(), ephemeral: true });
-    } else if (commandName === 'announce') {
+    } else if (commandName === 'say' || commandName === 'announce') {
       if (!(await canManage(interaction))) {
         await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以使用公告代发功能。', ephemeral: true });
         return;
       }
-      await interaction.reply({ content: '请选择要发送的公告类型。公开消息不会显示你的身份。', components: announceComponents(), ephemeral: true });
+      await publishAnnouncementFromOptions(interaction, commandName === 'announce' ? 'embed' : 'text');
     } else if (commandName === 'sticky') {
       if (!(await canManage(interaction))) {
         await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以使用置底功能。', ephemeral: true });
