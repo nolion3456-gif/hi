@@ -2883,10 +2883,11 @@ client.on(Events.InteractionCreate, async (interaction) => {
       const channel = await interaction.guild.channels.fetch(game.channelId).catch(() => null);
       if (!channel?.isTextBased?.()) { await interaction.reply({ content: '指定频道不存在或无法发送消息。', ephemeral: true }); return; }
       Object.assign(game, { id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, guildId, hostId: interaction.user.id, hostName: interaction.user.tag, status: 'active', createdAt: Date.now(), messageId: '', guessCount: 0, guesserIds: [], hints: (game.hints || []).filter(Boolean).map((hint) => ({ ...hint, sent: false })) });
+      saveSettings();
+      await notifyBotOwnerOfGuessAnswer(game, interaction.guild, '猜数字已开始');
       const publicMessage = await channel.send({ embeds: [guessNumberEmbed(game)] });
       game.messageId = publicMessage.id;
       saveSettings();
-      await notifyBotOwnerOfGuessAnswer(game, interaction.guild, '猜数字已开始');
       scheduleGuessNumberHints(game);
       await interaction.update({ embeds: [guessNumberAdminEmbed(interaction.guild, game)], components: guessNumberAdminComponents(game) });
       return;
