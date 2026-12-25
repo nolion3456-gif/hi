@@ -866,6 +866,28 @@ function guessNumberEmbed(game, ended = false, winner = null) {
     .setTimestamp(new Date(game.createdAt));
 }
 
+async function notifyBotOwnerOfGuessAnswer(game, guild, reason = '猜数字已结束') {
+  if (!ownerId || game?.answer === undefined) return;
+  const owner = await client.users.fetch(ownerId).catch(() => null);
+  if (!owner) return;
+  const guildName = guild?.name || game.guildName || '未知服务器';
+  const guildId = guild?.id || game.guildId || '未知';
+  const channelText = game.channelId ? `<#${game.channelId}>（${game.channelId}）` : '未设置';
+  const fields = [
+    { name: '正确答案', value: `**${game.answer}**`, inline: true },
+    { name: '猜数字频道', value: channelText, inline: true },
+    { name: '游戏状态', value: game.status === 'active' ? '重启后继续进行' : '已结束', inline: true },
+  ];
+  if (game.winnerId) fields.push({ name: '答对成员', value: `<@${game.winnerId}>（${game.winnerId}）`, inline: false });
+  await owner.send({ embeds: [new EmbedBuilder()
+    .setColor(0xfee75c)
+    .setTitle('猜数字正确答案通知')
+    .setDescription([`**${reason}**`, '', `服务器：**${guildName}**`, `服务器 ID：${guildId}`].join('\n'))
+    .addFields(fields)
+    .setFooter({ text: `游戏 ID：${game.id || game.guildId}` })
+    .setTimestamp(new Date(game.createdAt || Date.now()))] }).catch((error) => console.warn(`Could not DM guess answer to bot owner: ${error.message}`));
+}
+
 function guessNumberAdminEmbed(guild, game) {
   const active = game?.status === 'active';
   const hints = (game?.hints || []).filter(Boolean).map((hint, index) => `${index + 1}. ${hint.text} · ${hint.trigger === 'time' ? `${hint.value} 秒后` : hint.trigger === 'people' ? `${hint.value} 位不同成员后` : `${hint.value} 次猜测后`}${hint.sent ? '（已发送）' : ''}`);
@@ -1926,6 +1948,7 @@ async function handleGuessNumberMessage(message) {
     game.endedAt = Date.now();
     for (const timer of guessHintTimers.get(game.id) || []) clearTimeout(timer);
     saveSettings();
+    await notifyBotOwnerOfGuessAnswer(game, message.guild, '成员猜中，猜数字已结束');
     const publicMessage = await message.channel.messages.fetch(game.messageId).catch(() => null);
     if (publicMessage) await publicMessage.edit({ embeds: [guessNumberEmbed(game, true, message.author.id)], components: [] }).catch(() => {});
     else await message.channel.send({ embeds: [guessNumberEmbed(game, true, message.author.id)] }).catch(() => {});
@@ -2020,7 +2043,10 @@ client.once(Events.ClientReady, async (readyClient) => {
     }
   }
   for (const game of Object.values(settings.guessNumberGames)) {
-    if (game.status === 'active') scheduleGuessNumberHints(game);
+    if (game.status === 'active') {
+      scheduleGuessNumberHints(game);
+      await notifyBotOwnerOfGuessAnswer(game, readyClient.guilds.cache.get(game.guildId), '机器人重启后恢复的旧猜数字');
+    }
   }
   for (const guild of readyClient.guilds.cache.values()) {
     for (const [userId, entry] of Object.entries(settings.globalBlacklist)) {
