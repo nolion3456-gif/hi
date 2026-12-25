@@ -806,7 +806,7 @@ function giveawayEmbed(giveaway, ended = false) {
   return localizeResponseValue({ id: giveaway.guildId }, new EmbedBuilder()
     .setColor(ended ? 0x747f8d : 0x5865f2)
     .setTitle(ended ? `🎉 抽奖结束：${giveaway.prize}` : `🎉 ${giveaway.prize}`)
-    .setDescription(`${sponsorshipNotice}${giveaway.description || '点击下方按钮参加抽奖！'}\n\n**参加人数：${participantCount} · 总入场票：${totalTickets} · 获奖人数：${giveaway.winnerCount}**${requirements.length ? `\n\n**参加条件**\n${requirements.join('\n')}` : ''}${winnerText}`)
+    .setDescription(`${sponsorshipNotice}${giveaway.description || '点击下方按钮参加抽奖！'}\n\n**总入场票：${totalTickets} · 获奖人数：${giveaway.winnerCount}**${requirements.length ? `\n\n**参加条件**\n${requirements.join('\n')}` : ''}${winnerText}`)
     .addFields(
       { name: ended ? '结束时间' : '结束倒计时', value: ended ? `<t:${Math.floor(giveaway.endsAt / 1000)}:F>` : `<t:${Math.floor(giveaway.endsAt / 1000)}:R>`, inline: true },
     )
@@ -816,9 +816,15 @@ function giveawayEmbed(giveaway, ended = false) {
 
 function giveawayButtons(giveaway, disabled = false) {
   return [new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`giveaway_join:${giveaway.id}`).setLabel('参加抽奖').setStyle(ButtonStyle.Success).setDisabled(disabled),
-    new ButtonBuilder().setCustomId(`giveaway_leave:${giveaway.id}`).setLabel('退出抽奖').setStyle(ButtonStyle.Secondary).setDisabled(disabled),
+    new ButtonBuilder().setCustomId(`giveaway_toggle:${giveaway.id}`).setEmoji('🎟️').setLabel(`参加抽奖（${giveaway.entries?.length || 0}）`).setStyle(ButtonStyle.Success).setDisabled(disabled),
     new ButtonBuilder().setCustomId(`giveaway_participants:${giveaway.id}`).setLabel('查看参加者').setStyle(ButtonStyle.Primary).setDisabled(!giveaway.entries?.length),
+  )];
+}
+
+function giveawayLeaveConfirmation(giveawayId) {
+  return [new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`giveaway_leave_confirm:${giveawayId}`).setLabel('确认退出抽奖').setStyle(ButtonStyle.Danger),
+    new ButtonBuilder().setCustomId(`giveaway_leave_cancel:${giveawayId}`).setLabel('取消').setStyle(ButtonStyle.Secondary),
   )];
 }
 
@@ -2859,6 +2865,62 @@ client.on(Events.InteractionCreate, async (interaction) => {
     return;
   }
 
+  if (interaction.isButton() && interaction.customId.startsWith('giveaway_toggle:')) {
+    const giveaway = settings.giveaways[interaction.customId.split(':')[1]];
+    if (!giveaway || giveaway.status !== 'active') {
+      await interaction.reply({ content: '这个抽奖已经结束或不存在。', ephemeral: true });
+      return;
+    }
+    if (Date.now() >= giveaway.endsAt) {
+      await finishGiveaway(giveaway.id);
+      await interaction.reply({ content: '这个抽奖刚刚结束了。', ephemeral: true });
+      return;
+    }
+    if (giveaway.entries?.includes(interaction.user.id)) {
+      await interaction.reply({ content: '你已经参加这个抽奖。确定要退出吗？', components: giveawayLeaveConfirmation(giveaway.id), ephemeral: true });
+      return;
+    }
+    const currentUser = await interaction.user.fetch(true).catch(() => interaction.user);
+    const member = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
+    if (!member) { await interaction.reply({ content: '找不到你的服务器成员资料。', ephemeral: true }); return; }
+    const eligibility = await checkGiveawayEligibility(giveaway, interaction, member, currentUser);
+    if (!eligibility.ok) { await interaction.reply({ content: eligibility.reason, ephemeral: true }); return; }
+    giveaway.entries ||= [];
+    giveaway.entries.push(interaction.user.id);
+    giveaway.entryWeightByUser ||= {};
+    giveaway.entryWeightByUser[interaction.user.id] = eligibility.weight;
+    giveaway.entryWeights = Object.values(giveaway.entryWeightByUser).reduce((sum, value) => sum + value, 0);
+    saveSettings();
+    await interaction.reply({ content: '你已成功参加抽奖，祝你好运！', ephemeral: true });
+    if (giveaway.firstEntries && giveaway.entries.length >= giveaway.firstEntries) {
+      await finishGiveaway(giveaway.id, false, true);
+      return;
+    }
+    const message = await interaction.channel.messages.fetch(giveaway.messageId).catch(() => null);
+    if (message) await message.edit({ embeds: [giveawayEmbed(giveaway)], components: giveawayButtons(giveaway) }).catch(console.error);
+    return;
+  }
+
+  if (interaction.isButton() && interaction.customId.startsWith('giveaway_leave_confirm:')) {
+    const giveaway = settings.giveaways[interaction.customId.split(':')[1]];
+    if (!giveaway || giveaway.status !== 'active') { await interaction.update({ content: '这个抽奖已经结束或不存在。', components: [] }); return; }
+    if (!giveaway.entries?.includes(interaction.user.id)) { await interaction.update({ content: '你目前没有参加这个抽奖。', components: [] }); return; }
+    giveaway.entries = giveaway.entries.filter((id) => id !== interaction.user.id);
+    if (giveaway.entryWeightByUser) delete giveaway.entryWeightByUser[interaction.user.id];
+    giveaway.entryWeights = Object.values(giveaway.entryWeightByUser || {}).reduce((sum, value) => sum + value, 0);
+    saveSettings();
+    await interaction.update({ content: '你已退出这个抽奖。', components: [] });
+    const message = await interaction.channel.messages.fetch(giveaway.messageId).catch(() => null);
+    if (message) await message.edit({ embeds: [giveawayEmbed(giveaway)], components: giveawayButtons(giveaway) }).catch(console.error);
+    return;
+  }
+
+  if (interaction.isButton() && interaction.customId.startsWith('giveaway_leave_cancel:')) {
+    await interaction.update({ content: '已取消退出抽奖，你仍然保留参加资格。', components: [] });
+    return;
+  }
+
+  // 兼容旧抽奖面板上的独立“参加抽奖”和“退出抽奖”按钮。
   if (interaction.isButton() && (interaction.customId.startsWith('giveaway_join:') || interaction.customId.startsWith('giveaway_leave:'))) {
     const [action, giveawayId] = interaction.customId.split(':');
     const giveaway = settings.giveaways[giveawayId];
