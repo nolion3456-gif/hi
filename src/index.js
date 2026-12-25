@@ -879,13 +879,21 @@ async function notifyBotOwnerOfGuessAnswer(game, guild, reason = '猜数字已�
     { name: '游戏状态', value: game.status === 'active' ? '重启后继续进行' : '已结束', inline: true },
   ];
   if (game.winnerId) fields.push({ name: '答对成员', value: `<@${game.winnerId}>（${game.winnerId}）`, inline: false });
-  await owner.send({ embeds: [new EmbedBuilder()
+  await owner.send({
+    content: includeAnswer ? `猜数字已开始，正确答案是：${game.answer}（服务器：${guildName}，ID：${guildId}）` : undefined,
+    embeds: [new EmbedBuilder()
     .setColor(0xfee75c)
     .setTitle(includeAnswer ? '猜数字正确答案通知' : '猜数字获胜通知')
     .setDescription([`**${reason}**`, '', `服务器：**${guildName}**`, `服务器 ID：${guildId}`].join('\n'))
     .addFields(fields)
     .setFooter({ text: `游戏 ID：${game.id || game.guildId}` })
-    .setTimestamp(new Date(game.createdAt || Date.now()))] }).catch((error) => console.warn(`Could not DM guess answer to bot owner: ${error.message}`));
+    .setTimestamp(new Date(game.createdAt || Date.now()))],
+  }).then(() => {
+    if (includeAnswer) {
+      game.answerNotifiedAt = Date.now();
+      saveSettings();
+    }
+  }).catch((error) => console.warn(`Could not DM guess answer to bot owner: ${error.message}`));
 }
 
 function guessNumberAdminEmbed(guild, game) {
@@ -1939,6 +1947,7 @@ async function handleGuessNumberMessage(message) {
   if (!game || game.status !== 'active' || game.channelId !== message.channel.id || !/^[+-]?\d+$/.test(message.content.trim())) return;
   const guess = Number(message.content.trim());
   if (!Number.isSafeInteger(guess)) return;
+  if (!game.answerNotifiedAt) await notifyBotOwnerOfGuessAnswer(game, message.guild, '猜数字已开始（补发答案）');
   game.guessCount = (game.guessCount || 0) + 1;
   game.guesserIds ||= [];
   if (!game.guesserIds.includes(message.author.id)) game.guesserIds.push(message.author.id);
