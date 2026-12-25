@@ -683,6 +683,9 @@ async function performServerStatsUpdate(guild) {
   const members = guild.members.cache;
   let category = stats.categoryId ? await guild.channels.fetch(stats.categoryId).catch(() => null) : null;
   if (!category || category.type !== ChannelType.GuildCategory) {
+    category = guild.channels.cache.find((channel) => channel.type === ChannelType.GuildCategory && channel.name === '服务器统计') || null;
+  }
+  if (!category || category.type !== ChannelType.GuildCategory) {
     category = await guild.channels.create({
       name: '服务器统计',
       type: ChannelType.GuildCategory,
@@ -690,7 +693,10 @@ async function performServerStatsUpdate(guild) {
       reason: '创建服务器统计类别',
     }).catch((error) => { console.error('Could not create stats category:', error); return null; });
     if (!category) return;
+  }
+  if (stats.categoryId !== category.id) {
     stats.categoryId = category.id;
+    saveSettings();
   }
   await category.permissionOverwrites.edit(guild.id, { Connect: false }).catch(() => {});
   const values = {
@@ -724,20 +730,27 @@ async function performServerStatsUpdate(guild) {
       stats[channelKey] = '';
       continue;
     }
+    const desiredName = stats[nameKey].replaceAll('{count}', String(count)).slice(0, 100);
+    if (!channel || channel.type !== ChannelType.GuildVoice) {
+      channel = guild.channels.cache.find((candidate) => candidate.type === ChannelType.GuildVoice && candidate.parentId === category.id && candidate.name === desiredName) || null;
+    }
     if (!channel) {
       channel = await guild.channels.create({
-        name: stats[nameKey].replaceAll('{count}', String(count)).slice(0, 100),
+        name: desiredName,
         type: ChannelType.GuildVoice,
         parent: category.id,
         permissionOverwrites: [{ id: guild.id, deny: [PermissionFlagsBits.Connect] }],
         reason: '创建服务器统计频道',
       }).catch((error) => { console.error('Could not create stats channel:', error); return null; });
       if (!channel) continue;
+    }
+    if (stats[channelKey] !== channel.id) {
       stats[channelKey] = channel.id;
+      saveSettings();
     }
     if (channel.parentId !== category.id) await channel.setParent(category.id).catch(() => {});
     await channel.permissionOverwrites.edit(guild.id, { Connect: false }).catch(() => {});
-    await channel.setName(stats[nameKey].replaceAll('{count}', String(count)).slice(0, 100)).catch(console.error);
+    await channel.setName(desiredName).catch(console.error);
   }
   saveSettings();
 }
