@@ -262,6 +262,7 @@ function getMessageSummary(guildId, userId) {
 
 const giveawayTimers = new Map();
 const giveawayClaimTimers = new Map();
+const giveawayCleanupTimers = new Map();
 const pendingGiveawayDrafts = new Map();
 const guessHintTimers = new Map();
 const REROLL_WINDOW_MS = 7 * 86_400_000;
@@ -1319,6 +1320,34 @@ async function deleteGiveawayMessages(giveaway) {
   }));
 }
 
+async function removeCompletedGiveaway(giveawayId) {
+  const giveaway = settings.giveaways[giveawayId];
+  if (!giveaway || giveaway.status !== 'ended') return;
+  const endedAt = Number(giveaway.endedAt || giveaway.endsAt || 0);
+  if (endedAt && Date.now() - endedAt < REROLL_WINDOW_MS) {
+    scheduleGiveawayCleanup(giveaway);
+    return;
+  }
+  await deleteGiveawayMessages(giveaway);
+  if (giveawayTimers.has(giveawayId)) clearTimeout(giveawayTimers.get(giveawayId));
+  if (giveawayClaimTimers.has(giveawayId)) clearTimeout(giveawayClaimTimers.get(giveawayId));
+  if (giveawayCleanupTimers.has(giveawayId)) clearTimeout(giveawayCleanupTimers.get(giveawayId));
+  giveawayCleanupTimers.delete(giveawayId);
+  delete settings.giveaways[giveawayId];
+  saveSettings();
+  console.log(`已自动删除完成超过 7 天的抽奖记录：${giveawayId}`);
+}
+
+function scheduleGiveawayCleanup(giveaway) {
+  if (!giveaway || giveaway.status !== 'ended') return;
+  if (giveawayCleanupTimers.has(giveaway.id)) clearTimeout(giveawayCleanupTimers.get(giveaway.id));
+  const endedAt = Number(giveaway.endedAt || giveaway.endsAt || 0);
+  const delay = Math.max(1000, endedAt + REROLL_WINDOW_MS - Date.now());
+  giveawayCleanupTimers.set(giveaway.id, setTimeout(() => {
+    removeCompletedGiveaway(giveaway.id).catch((error) => console.error('Giveaway cleanup error:', error));
+  }, Math.min(delay, 2_147_000_000)));
+}
+
 async function completeGiveawayClaim(giveaway, userId) {
   if (!giveaway.winnerIds?.includes(userId)) return false;
   giveaway.claimedWinnerIds ||= [];
@@ -1412,6 +1441,7 @@ async function finishGiveaway(giveawayId, reroll = false, firstCome = false, pre
       scheduleGiveaway(next);
     }
   }
+  scheduleGiveawayCleanup(giveaway);
   return giveaway;
 }
 
@@ -1978,10 +2008,14 @@ client.once(Events.ClientReady, async (readyClient) => {
         scheduleGiveaway(giveaway);
         await refreshGiveawayMessage(giveaway).catch((error) => console.error('Could not migrate active giveaway:', error));
       }
+    } else if (giveaway.status === 'ended' && Date.now() - Number(giveaway.endedAt || giveaway.endsAt || 0) >= REROLL_WINDOW_MS) {
+      await removeCompletedGiveaway(giveaway.id).catch((error) => console.error('Could not clean up old giveaway:', error));
     } else if (giveaway.status === 'ended' && giveaway.claimDeadline && Date.now() < giveaway.claimDeadline) {
       scheduleGiveawayClaimDeadline(giveaway);
+      scheduleGiveawayCleanup(giveaway);
       await refreshGiveawayMessage(giveaway).catch((error) => console.error('Could not migrate ended giveaway:', error));
     } else if (giveaway.status === 'ended') {
+      scheduleGiveawayCleanup(giveaway);
       await refreshGiveawayMessage(giveaway).catch((error) => console.error('Could not migrate ended giveaway:', error));
     }
   }
