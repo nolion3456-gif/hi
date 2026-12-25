@@ -866,22 +866,22 @@ function guessNumberEmbed(game, ended = false, winner = null) {
     .setTimestamp(new Date(game.createdAt));
 }
 
-async function notifyBotOwnerOfGuessAnswer(game, guild, reason = '猜数字已结束') {
-  if (!ownerId || game?.answer === undefined) return;
+async function notifyBotOwnerOfGuessAnswer(game, guild, reason = '猜数字已开始', includeAnswer = true) {
+  if (!ownerId || !game || (includeAnswer && game.answer === undefined)) return;
   const owner = await client.users.fetch(ownerId).catch(() => null);
   if (!owner) return;
   const guildName = guild?.name || game.guildName || '未知服务器';
   const guildId = guild?.id || game.guildId || '未知';
   const channelText = game.channelId ? `<#${game.channelId}>（${game.channelId}）` : '未设置';
   const fields = [
-    { name: '正确答案', value: `**${game.answer}**`, inline: true },
+    ...(includeAnswer ? [{ name: '正确答案', value: `**${game.answer}**`, inline: true }] : []),
     { name: '猜数字频道', value: channelText, inline: true },
     { name: '游戏状态', value: game.status === 'active' ? '重启后继续进行' : '已结束', inline: true },
   ];
   if (game.winnerId) fields.push({ name: '答对成员', value: `<@${game.winnerId}>（${game.winnerId}）`, inline: false });
   await owner.send({ embeds: [new EmbedBuilder()
     .setColor(0xfee75c)
-    .setTitle('猜数字正确答案通知')
+    .setTitle(includeAnswer ? '猜数字正确答案通知' : '猜数字获胜通知')
     .setDescription([`**${reason}**`, '', `服务器：**${guildName}**`, `服务器 ID：${guildId}`].join('\n'))
     .addFields(fields)
     .setFooter({ text: `游戏 ID：${game.id || game.guildId}` })
@@ -1948,7 +1948,7 @@ async function handleGuessNumberMessage(message) {
     game.endedAt = Date.now();
     for (const timer of guessHintTimers.get(game.id) || []) clearTimeout(timer);
     saveSettings();
-    await notifyBotOwnerOfGuessAnswer(game, message.guild, '成员猜中，猜数字已结束');
+    await notifyBotOwnerOfGuessAnswer(game, message.guild, '成员猜中，猜数字已结束', false);
     const publicMessage = await message.channel.messages.fetch(game.messageId).catch(() => null);
     if (publicMessage) await publicMessage.edit({ embeds: [guessNumberEmbed(game, true, message.author.id)], components: [] }).catch(() => {});
     else await message.channel.send({ embeds: [guessNumberEmbed(game, true, message.author.id)] }).catch(() => {});
@@ -2886,6 +2886,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       const publicMessage = await channel.send({ embeds: [guessNumberEmbed(game)] });
       game.messageId = publicMessage.id;
       saveSettings();
+      await notifyBotOwnerOfGuessAnswer(game, interaction.guild, '猜数字已开始');
       scheduleGuessNumberHints(game);
       await interaction.update({ embeds: [guessNumberAdminEmbed(interaction.guild, game)], components: guessNumberAdminComponents(game) });
       return;
