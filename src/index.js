@@ -304,7 +304,9 @@ const giveawayClaimTimers = new Map();
 const giveawayCleanupTimers = new Map();
 const pendingGiveawayDrafts = new Map();
 const guessHintTimers = new Map();
+const guessExpiryTimers = new Map();
 const REROLL_WINDOW_MS = 7 * 86_400_000;
+const GUESS_NUMBER_EXPIRY_MS = 24 * 60 * 60 * 1000;
 let giveawayMessageSaveCounter = 0;
 
 function getGuildSettings(guildId) {
@@ -902,16 +904,19 @@ async function giveawayParticipantsEmbed(giveaway, viewerId) {
 }
 
 function guessNumberEmbed(game, ended = false, winner = null) {
-  const description = ended
+  const expired = ended === 'expired' || game.status === 'expired';
+  const description = expired
+    ? '本轮猜数字已失效，超过 24 小时或管理面板已被删除，不再接受新的猜测。'
+    : ended
     ? `本轮猜数字已经结束。${winner ? `\n答对成员：<@${winner}>\n正确数字：**${game.answer}**` : `\n正确数字：**${game.answer}**`}`
     : `请在 <#${game.channelId}> 直接发送你要猜的整数。\n\n每一条符合格式的数字消息都会计入本轮猜测，答对后会公开显示结果。`;
   return new EmbedBuilder()
-    .setColor(ended ? 0x57f287 : 0x5865f2)
-    .setTitle(ended ? '猜数字结果' : '猜数字游戏')
+    .setColor(expired ? 0xed4245 : ended ? 0x57f287 : 0x5865f2)
+    .setTitle(expired ? '猜数字已失效' : ended ? '猜数字结果' : '猜数字游戏')
     .setDescription(description)
     .addFields(
       { name: '指定频道', value: `<#${game.channelId}>`, inline: true },
-      { name: '状态', value: ended ? '已结束' : '进行中', inline: true },
+      { name: '状态', value: expired ? '已失效' : ended ? '已结束' : '进行中', inline: true },
       { name: '累计猜测', value: String(game.guessCount || 0), inline: true },
     )
     .setFooter({ text: `出题管理员：${game.hostName}` })
@@ -1025,6 +1030,32 @@ function scheduleGuessNumberHints(game) {
     timers.push(setTimeout(() => sendGuessNumberHint(game, hint, index).catch((error) => console.error('Guess hint timer error:', error)), delay));
   });
   guessHintTimers.set(game.id, timers);
+}
+
+async function expireGuessNumberGame(gameId, reason = '猜数字面板已失效') {
+  const game = Object.values(settings.guessNumberGames).find((item) => item.id === gameId);
+  if (!game || game.status !== 'active') return;
+  game.status = 'expired';
+  game.expiredAt = Date.now();
+  game.expireReason = reason;
+  for (const timer of guessHintTimers.get(game.id) || []) clearTimeout(timer);
+  guessHintTimers.delete(game.id);
+  if (guessExpiryTimers.has(game.id)) clearTimeout(guessExpiryTimers.get(game.id));
+  guessExpiryTimers.delete(game.id);
+  saveSettings();
+  const guild = await client.guilds.fetch(game.guildId).catch(() => null);
+  const channel = guild && await guild.channels.fetch(game.channelId).catch(() => null);
+  const message = channel?.isTextBased() ? await channel.messages.fetch(game.messageId).catch(() => null) : null;
+  if (message) await message.edit({ embeds: [guessNumberEmbed(game, 'expired')], components: [] }).catch(() => {});
+}
+
+function scheduleGuessNumberExpiry(game) {
+  if (!game?.id || game.status !== 'active') return;
+  if (guessExpiryTimers.has(game.id)) clearTimeout(guessExpiryTimers.get(game.id));
+  const delay = Math.max(1000, (game.createdAt || Date.now()) + GUESS_NUMBER_EXPIRY_MS - Date.now());
+  guessExpiryTimers.set(game.id, setTimeout(() => {
+    expireGuessNumberGame(game.id, '猜数字面板超过 24 小时').catch((error) => console.error('Guess number expiry error:', error));
+  }, delay));
 }
 
 async function checkGuessNumberCountHints(game) {
@@ -2010,6 +2041,8 @@ async function handleGuessNumberMessage(message) {
     game.winnerId = message.author.id;
     game.endedAt = Date.now();
     for (const timer of guessHintTimers.get(game.id) || []) clearTimeout(timer);
+    if (guessExpiryTimers.has(game.id)) clearTimeout(guessExpiryTimers.get(game.id));
+    guessExpiryTimers.delete(game.id);
     saveSettings();
     await notifyBotOwnerOfGuessAnswer(game, message.guild, '成员猜中，猜数字已结束', false);
     const publicMessage = await message.channel.messages.fetch(game.messageId).catch(() => null);
@@ -2083,6 +2116,14 @@ client.on(Events.MessageCreate, (message) => {
   }).catch((error) => console.error('Message handling error:', error));
 });
 
+client.on(Events.MessageDelete, (message) => {
+  if (!message.guild) return;
+  const game = settings.guessNumberGames[message.guild.id];
+  if (game?.status === 'active' && game.messageId === message.id) {
+    expireGuessNumberGame(game.id, '猜数字管理面板已被删除').catch((error) => console.error('Guess number panel deletion error:', error));
+  }
+});
+
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`Ready! Logged in as ${readyClient.user.tag}`);
   console.log('Public mode enabled: all servers can use the bot.');
@@ -2107,8 +2148,13 @@ client.once(Events.ClientReady, async (readyClient) => {
   }
   for (const game of Object.values(settings.guessNumberGames)) {
     if (game.status === 'active') {
-      scheduleGuessNumberHints(game);
-      await notifyBotOwnerOfGuessAnswer(game, readyClient.guilds.cache.get(game.guildId), '机器人重启后恢复的旧猜数字');
+      if (Date.now() >= (game.createdAt || Date.now()) + GUESS_NUMBER_EXPIRY_MS) {
+        await expireGuessNumberGame(game.id, '猜数字面板超过 24 小时').catch((error) => console.error('Could not expire old guess number game:', error));
+      } else {
+        scheduleGuessNumberHints(game);
+        scheduleGuessNumberExpiry(game);
+        await notifyBotOwnerOfGuessAnswer(game, readyClient.guilds.cache.get(game.guildId), '机器人重启后恢复的旧猜数字');
+      }
     }
   }
   for (const guild of readyClient.guilds.cache.values()) {
@@ -2933,6 +2979,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
       if (!game || game.status !== 'active') { await interaction.reply({ content: '当前没有进行中的猜数字。', ephemeral: true }); return; }
       game.status = 'cancelled';
       for (const timer of guessHintTimers.get(game.id) || []) clearTimeout(timer);
+      if (guessExpiryTimers.has(game.id)) clearTimeout(guessExpiryTimers.get(game.id));
+      guessExpiryTimers.delete(game.id);
       const publicMessage = await interaction.guild.channels.fetch(game.channelId).then((channel) => channel?.messages.fetch(game.messageId)).catch(() => null);
       if (publicMessage) await publicMessage.edit({ embeds: [guessNumberEmbed(game, true)], components: [] }).catch(() => {});
       saveSettings();
@@ -2951,6 +2999,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       game.messageId = publicMessage.id;
       saveSettings();
       scheduleGuessNumberHints(game);
+      scheduleGuessNumberExpiry(game);
       await interaction.update({ embeds: [guessNumberAdminEmbed(interaction.guild, game)], components: guessNumberAdminComponents(game) });
       return;
     }
