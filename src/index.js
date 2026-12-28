@@ -83,14 +83,17 @@ function saveSettings() {
 
 // Discord 讯息大多由固定的简体中文文案组成；使用轻量转换层，避免改变成员自行填写的内容。
 const traditionalPhrases = {
-  '服务器': '伺服器', '管理员': '管理員', '管理服务器': '管理伺服器', '成员': '成員', '用户': '使用者',
-  '机器人': '機器人', '频道': '頻道', '身份组': '身分組', '下线': '離線', '在线': '線上', '总人数': '總人數',
-  '人数': '人數', '数量': '數量', '设置': '設定', '开启': '開啟', '关闭': '關閉', '保存': '儲存', '刷新': '重新整理',
-  '欢迎': '歡迎', '离开': '離開', '内容': '內容', '图片': '圖片', '惩罚': '處罰', '实行': '執行', '对象': '對象',
-  '人员': '人員', '时间': '時間', '合作': '合作', '审核': '審核', '发布': '發布', '申请': '申請', '赞助': '贊助',
-  '抽奖': '抽獎', '参加': '參加', '条件': '條件', '获奖': '獲獎', '身份': '身分', '选择': '選擇', '当前': '目前',
-  '没有': '沒有', '已经': '已經', '请输入': '請輸入', '查看': '查看', '系统': '系統', '说明': '說明', '详细': '詳細',
-  '信息': '資訊', '帐号': '帳號', '账号': '帳號', '时长': '時長', '分钟': '分鐘', '小时': '小時',
+  '管理员': '管理員', '服务器': '伺服器', '成员': '成員', '用户': '使用者', '机器人': '機器人', '频道': '頻道',
+  '身份组': '身分組', '身份': '身分', '下线': '離線', '在线': '線上', '总人数': '總人數', '总数': '總數', '人数': '人數', '数量': '數量',
+  '消息': '訊息', '信息': '資訊', '帐号': '帳號', '账号': '帳號', '名称': '名稱', '编号': '編號', '等级': '等級',
+  '设置': '設定', '开启': '開啟', '关闭': '關閉', '保存': '儲存', '刷新': '重新整理', '更新': '更新', '新增': '新增',
+  '欢迎': '歡迎', '离开': '離開', '内容': '內容', '图片': '圖片', '惩罚': '處罰', '实行': '執行', '对象': '對象', '人员': '人員',
+  '时间': '時間', '合作': '合作', '审核': '審核', '发布': '發布', '申请': '申請', '赞助': '贊助', '抽奖': '抽獎', '参加': '參加',
+  '条件': '條件', '获奖': '獲獎', '选择': '選擇', '当前': '目前', '没有': '沒有', '已经': '已經', '请输入': '請輸入', '可用': '可用',
+  '指令': '指令', '切换': '切換', '查看': '查看', '系统': '系統', '说明': '說明', '详细': '詳細', '统计': '統計', '状态': '狀態',
+  '频道名称': '頻道名稱', '频道数量': '頻道數量', '成员数量': '成員數量', '加成数量': '加成數量', '正确数字': '正確數字',
+  '时长': '時長', '分钟': '分鐘', '小时': '小時', '天数': '天數', '成功': '成功', '失败': '失敗', '原因': '原因', '目前': '目前',
+  '全部': '全部', '真人': '真人', '频道 ID': '頻道 ID', '服务器 ID': '伺服器 ID', '管理消息': '管理訊息', '管理频道': '管理頻道',
 };
 
 function traditionalize(text) {
@@ -125,6 +128,42 @@ function localizeResponseValue(guild, value) {
     return result;
   }
   return value;
+}
+
+function localizeComponentJson(guild, component) {
+  if (!component || getGuildSettings(guild.id).language !== 'zh-TW') return component;
+  const result = { ...component };
+  for (const key of ['label', 'placeholder', 'description', 'title']) {
+    if (typeof result[key] === 'string') result[key] = traditionalize(result[key]);
+  }
+  if (Array.isArray(result.options)) result.options = result.options.map((option) => localizeComponentJson(guild, option));
+  if (Array.isArray(result.components)) result.components = result.components.map((item) => localizeComponentJson(guild, item));
+  return result;
+}
+
+function localizeInteractionPayload(interaction, payload) {
+  if (!interaction.guild) return payload;
+  if (typeof payload === 'string') return guildText(interaction.guild, payload);
+  if (!payload || typeof payload !== 'object') return payload;
+  const result = localizeResponseValue(interaction.guild, { ...payload });
+  if (Array.isArray(result.components)) {
+    result.components = result.components.map((component) => localizeComponentJson(interaction.guild, component.toJSON ? component.toJSON() : component));
+  }
+  return result;
+}
+
+function localizeInteractionResponses(interaction) {
+  if (!interaction.guild || interaction.__localizedResponses) return;
+  interaction.__localizedResponses = true;
+  for (const method of ['reply', 'followUp', 'editReply', 'update']) {
+    if (typeof interaction[method] !== 'function') continue;
+    const original = interaction[method].bind(interaction);
+    interaction[method] = (payload, ...args) => original(localizeInteractionPayload(interaction, payload), ...args);
+  }
+  if (typeof interaction.showModal === 'function') {
+    const originalShowModal = interaction.showModal.bind(interaction);
+    interaction.showModal = (modal, ...args) => originalShowModal(localizeComponentJson(interaction.guild, modal.toJSON ? modal.toJSON() : modal), ...args);
+  }
 }
 
 function getGlobalBlacklistEntry(userId) {
@@ -1813,7 +1852,9 @@ const commandLocalizations = {
 
 function localizeCommand(command) {
   const names = commandLocalizations[command.name];
-  return names ? command.setNameLocalizations({ 'zh-CN': names[0], 'zh-TW': names[1], 'en-US': names[2], 'en-GB': names[2] }) : command;
+  if (names) command.setNameLocalizations({ 'zh-CN': names[0], 'zh-TW': names[1], 'en-US': names[2], 'en-GB': names[2] });
+  if (command.description) command.setDescriptionLocalizations({ 'zh-CN': command.description, 'zh-TW': traditionalize(command.description), 'en-US': command.description, 'en-GB': command.description });
+  return command;
 }
 
 function canonicalCommandName(name) {
@@ -2672,6 +2713,7 @@ process.on('SIGINT', () => shutdown('SIGINT').catch((error) => { console.error('
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
     const commandName = interaction.isChatInputCommand() ? canonicalCommandName(interaction.commandName) : '';
+    localizeInteractionResponses(interaction);
     if (isGlobalBlacklisted(interaction.user?.id)) {
       notifyBotOwnerOfBlacklistUse(interaction.user, interaction.guild, getGlobalBlacklistEntry(interaction.user.id), interaction.channel).catch((error) => console.error('Could not notify bot owner of blacklist interaction:', error));
       await interaction.reply({ content: '你无法使用此机器人。', ephemeral: true }).catch(() => {});
@@ -2681,7 +2723,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
       await interaction.reply({ content: '这个服务器没有启用此机器人。', ephemeral: true }).catch(() => {});
       return;
     }
-
   if (interaction.isChatInputCommand()) {
     if (commandName === 'ping') {
       await interaction.reply(`Pong！当前延迟：${client.ws.ping}ms`);
