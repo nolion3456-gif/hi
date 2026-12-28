@@ -2294,9 +2294,10 @@ async function notifyModeratedUser(guild, action, target, duration, reason, exec
 }
 
 async function notifyGuildOwnerOfBlacklist(guild, user, entry, result) {
-  const owner = await client.users.fetch(guild.ownerId).catch(() => null);
-  if (!owner) return;
-  await owner.send(`全局黑名单通知：用户 **${user.tag || user.id}**（ID：${user.id}）${result === 'banned' ? '已被机器人自动封禁' : '无法被机器人封禁，已禁止使用本机器人'}。\n原因：${entry.reason}`).catch(() => {});
+  const recipients = (await Promise.all([...botControlIds].map((id) => client.users.fetch(id).catch(() => null)))).filter(Boolean);
+  if (!recipients.length) return;
+  const content = `全局黑名单通知：服务器 **${guild.name}**（ID：${guild.id}）\n用户 **${user.tag || user.id}**（ID：${user.id}）${result === 'banned' ? '已被机器人自动封禁' : '无法被机器人封禁，已禁止使用本机器人'}。\n原因：${entry.reason}`;
+  await Promise.all(recipients.map((recipient) => recipient.send(content).catch(() => {})));
 }
 
 const blacklistUseNoticeCooldown = new Map();
