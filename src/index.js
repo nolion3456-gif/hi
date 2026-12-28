@@ -2557,10 +2557,8 @@ async function performModeration(interaction, action) {
       try {
         await interaction.guild.members.ban(targetUser.id, { reason, deleteMessageSeconds: 0 });
         await interaction.editReply({ content: `已封禁不在本服务器的用户 **${targetUser.tag}**。如果该用户尝试加入本服务器，将无法进入。` });
-        Promise.all([
-          logModeration(interaction.guild, config, 'ban', targetUser, '', reason, interaction.user, interaction.channel),
-          notifyModeratedUser(interaction.guild, 'ban', targetUser, '', reason, interaction.user, interaction.channel),
-        ]).catch((error) => console.error('Could not finish absent-user ban notifications:', error));
+        logModeration(interaction.guild, config, 'ban', targetUser, '', reason, interaction.user, interaction.channel)
+          .catch((error) => console.error('Could not finish absent-user ban log:', error));
       } catch (error) {
         console.error('Ban absent user failed:', error);
         await interaction.editReply({ content: '封禁失败，请检查 Bot 是否拥有封禁成员权限。' });
