@@ -378,6 +378,7 @@ function getGuildSettings(guildId) {
   if (!Object.prototype.hasOwnProperty.call(settings[guildId], 'moderationPrefix')) {
     settings[guildId].moderationPrefix = '!';
   }
+  if (!settings[guildId].warns || typeof settings[guildId].warns !== 'object') settings[guildId].warns = {};
   if (!settings[guildId].serverStats) settings[guildId].serverStats = {};
   settings[guildId].serverStats = {
     enabled: false,
@@ -435,6 +436,35 @@ function getGuildSettings(guildId) {
 
 function isGuildAllowed(guildId) {
   return allowedGuildIds.size === 0 || allowedGuildIds.has(guildId);
+}
+
+function getWarnRecords(guildId, userId) {
+  const config = getGuildSettings(guildId);
+  if (!Array.isArray(config.warns[userId])) config.warns[userId] = [];
+  return config.warns[userId];
+}
+
+function addWarnRecord(guildId, userId, reason, executorId) {
+  const records = getWarnRecords(guildId, userId);
+  records.push({ reason, executorId, createdAt: Date.now() });
+  saveSettings();
+  return records.length;
+}
+
+function removeLatestWarn(guildId, userId) {
+  const records = getWarnRecords(guildId, userId);
+  if (!records.length) return null;
+  const removed = records.pop();
+  saveSettings();
+  return { removed, remaining: records.length };
+}
+
+function clearWarnRecords(guildId, userId) {
+  const records = getWarnRecords(guildId, userId);
+  const count = records.length;
+  records.length = 0;
+  saveSettings();
+  return count;
 }
 
 function isBotOwner(userId) {
@@ -599,7 +629,7 @@ function moderationPanelEmbed(guild, config) {
   return new EmbedBuilder()
     .setColor(0xed4245)
     .setTitle('管理员惩罚系统设置')
-    .setDescription(`惩罚日志频道：${config.moderationLogChannelId ? `<#${config.moderationLogChannelId}>` : '未设置'}\nPrefix 指令符号：\`${config.moderationPrefix}\`\n\n每次 warn、mute、unmute、kick、ban、unban 操作都会记录到这个频道。`)
+    .setDescription(`惩罚日志频道：${config.moderationLogChannelId ? `<#${config.moderationLogChannelId}>` : '未设置'}\nPrefix 指令符号：\`${config.moderationPrefix}\`\n\n每次 warn、unwarn、clearwarn、mute、unmute、kick、ban、unban 操作都会记录到这个频道。`)
     .setFooter({ text: `${guild.name} · 只有拥有管理服务器权限者可以操作` });
 }
 
@@ -1873,6 +1903,8 @@ const commandLocalizations = {
   autoreaction: ['自动表情', '自動表情', 'autoreaction'],
   mute: ['禁言', '禁言', 'mute'],
   warn: ['警告', '警告', 'warn'],
+  unwarn: ['减少警告', '減少警告', 'unwarn'],
+  clearwarn: ['清除警告', '清除警告', 'clearwarn'],
   unmute: ['解除禁言', '解除禁言', 'unmute'],
   kick: ['踢出', '踢出', 'kick'],
   ban: ['封禁', '封禁', 'ban'],
@@ -1952,6 +1984,14 @@ const commands = [
     .setName('warn').setDescription('警告一名成员并记录原因。')
     .addUserOption((option) => option.setName('member').setDescription('要警告的成员。').setRequired(true))
     .addStringOption((option) => option.setName('reason').setDescription('警告原因，可不填。').setRequired(false)),
+  new SlashCommandBuilder()
+    .setName('unwarn').setDescription('减少一名成员最近的一次警告。')
+    .addUserOption((option) => option.setName('member').setDescription('要减少警告的成员。').setRequired(true))
+    .addStringOption((option) => option.setName('reason').setDescription('减少警告原因，可不填。').setRequired(false)),
+  new SlashCommandBuilder()
+    .setName('clearwarn').setDescription('清除一名成员的全部警告。')
+    .addUserOption((option) => option.setName('member').setDescription('要清除警告的成员。').setRequired(true))
+    .addStringOption((option) => option.setName('reason').setDescription('清除警告原因，可不填。').setRequired(false)),
   new SlashCommandBuilder()
     .setName('unmute').setDescription('解除一名成员的禁言。')
     .addUserOption((option) => option.setName('member').setDescription('要解除禁言的成员。').setRequired(true))
@@ -2133,7 +2173,7 @@ client.on(Events.MessageCreate, (message) => {
     if (message.content.startsWith(prefix)) {
       const parts = message.content.slice(prefix.length).trim().split(/\s+/);
       const action = parts.shift()?.toLowerCase();
-      if (['mute', 'warn', 'unmute', 'kick', 'ban', 'unban'].includes(action)) {
+      if (['mute', 'warn', 'unwarn', 'clearwarn', 'unmute', 'kick', 'ban', 'unban'].includes(action)) {
         const target = parts.shift();
         const duration = action === 'mute' ? parts.shift() : '';
         const reason = parts.join(' ');
@@ -2345,7 +2385,7 @@ function moderationEmbed(guild, action, target, duration, reason, executor, acti
   const executorAvatar = executor.displayAvatarURL?.({ extension: 'png', size: 128 });
   const targetAvatar = targetUser.displayAvatarURL?.({ extension: 'png', size: 256 });
   const embed = new EmbedBuilder()
-    .setColor(action === 'unmute' || action === 'unban' ? 0x57f287 : 0xed4245)
+    .setColor(['unwarn', 'clearwarn', 'unmute', 'unban'].includes(action) ? 0x57f287 : 0xed4245)
     .setTitle(directMessage ? `你在「${guild.name}」的处罚通知` : '管理员惩罚记录')
     .setAuthor({ name: `${executor.tag} 执行了此操作`, iconURL: executorAvatar })
     .addFields(
@@ -2662,7 +2702,7 @@ async function performModeration(interaction, action) {
     await interaction.editReply({ content: '不能对自己执行这个操作。' });
     return;
   }
-  if (!member.moderatable && !['ban', 'kick', 'warn'].includes(action)) {
+  if (!member.moderatable && !['ban', 'kick', 'warn', 'unwarn', 'clearwarn'].includes(action)) {
     await interaction.editReply({ content: 'Bot 无法管理这个成员，请检查身份组层级和权限。' });
     return;
   }
@@ -2677,6 +2717,8 @@ async function performModeration(interaction, action) {
 
   try {
     let durationText = '';
+    let resultText = `已对 **${targetUser.tag}** 执行 \/${action}。`;
+    let logReason = reason;
     if (action === 'mute') {
       const duration = parseDuration(interaction.options.getString('duration'));
       if (!duration) {
@@ -2686,7 +2728,24 @@ async function performModeration(interaction, action) {
       durationText = formatDuration(duration);
       await member.timeout(duration, reason);
     } else if (action === 'warn') {
-      // 警告不改变成员状态，只记录日志并私讯成员。
+      const count = addWarnRecord(interaction.guild.id, member.id, reason, interaction.user.id);
+      resultText = `已对 **${targetUser.tag}** 执行 \/warn，目前共有 **${count}** 次警告。`;
+    } else if (action === 'unwarn') {
+      const result = removeLatestWarn(interaction.guild.id, member.id);
+      if (!result) {
+        await interaction.editReply({ content: `**${targetUser.tag}** 目前没有警告记录。` });
+        return;
+      }
+      logReason = `${reason}（减少一条警告，目前剩余 ${result.remaining} 条）`;
+      resultText = `已减少 **${targetUser.tag}** 的一次警告，目前剩余 **${result.remaining}** 次。`;
+    } else if (action === 'clearwarn') {
+      const count = clearWarnRecords(interaction.guild.id, member.id);
+      if (!count) {
+        await interaction.editReply({ content: `**${targetUser.tag}** 目前没有警告记录。` });
+        return;
+      }
+      logReason = `${reason}（清除 ${count} 条警告）`;
+      resultText = `已清除 **${targetUser.tag}** 的全部警告，共清除 **${count}** 次。`;
     } else if (action === 'unmute') {
       await member.timeout(null, reason);
     } else if (action === 'kick') {
@@ -2695,10 +2754,11 @@ async function performModeration(interaction, action) {
       await member.ban({ reason, deleteMessageSeconds: 0 });
       await deleteRecentMessagesFromMember(interaction.guild, member.user.id).catch((error) => console.error('Could not clean up banned member messages:', error));
     }
-    await interaction.editReply({ content: `已对 **${targetUser.tag}** 执行 \/${action}${action === 'mute' ? `（${durationText}）` : ''}。` });
+    if (action === 'mute') resultText = `已对 **${targetUser.tag}** 执行 \/mute（${durationText}）。`;
+    await interaction.editReply({ content: resultText });
     Promise.all([
-      logModeration(interaction.guild, config, action, member, durationText, reason, interaction.user, interaction.channel),
-      notifyModeratedUser(interaction.guild, action, member, durationText, reason, interaction.user, interaction.channel),
+      logModeration(interaction.guild, config, action, member, durationText, logReason, interaction.user, interaction.channel),
+      notifyModeratedUser(interaction.guild, action, member, durationText, logReason, interaction.user, interaction.channel),
     ]).catch((error) => console.error('Could not finish moderation notifications:', error));
   } catch (error) {
     console.error(`${action} failed:`, error);
@@ -2750,24 +2810,38 @@ async function performPrefixModeration(message, action, args) {
   if (action === 'kick' && !member.kickable) { await message.reply('Bot 无法踢出这个成员，请检查身份组层级和权限。'); return; }
   if (action === 'ban' && !member.bannable) { await message.reply('Bot 无法封禁这个成员，请检查身份组层级和权限。'); return; }
   let durationText = '';
+  let resultText = `已对 **${member.user.tag}** 执行 ${config.moderationPrefix}${action}。`;
+  let logReason = reason;
   try {
     if (action === 'mute') {
       const duration = parseDuration(args.duration);
       if (!duration) { await message.reply('用法：mute @成员 10m 原因；时长最长 28 天。'); return; }
       durationText = formatDuration(duration);
       await member.timeout(duration, reason);
+      resultText = `已对 **${member.user.tag}** 执行 ${config.moderationPrefix}mute（${durationText}）。`;
     } else if (action === 'warn') {
-      // 警告不改变成员状态，只记录日志并私讯成员。
+      const count = addWarnRecord(message.guild.id, member.id, reason, message.author.id);
+      resultText = `已对 **${member.user.tag}** 执行 ${config.moderationPrefix}warn，目前共有 **${count}** 次警告。`;
+    } else if (action === 'unwarn') {
+      const result = removeLatestWarn(message.guild.id, member.id);
+      if (!result) { await message.reply(`**${member.user.tag}** 目前没有警告记录。`); return; }
+      logReason = `${reason}（减少一条警告，目前剩余 ${result.remaining} 条）`;
+      resultText = `已减少 **${member.user.tag}** 的一次警告，目前剩余 **${result.remaining}** 次。`;
+    } else if (action === 'clearwarn') {
+      const count = clearWarnRecords(message.guild.id, member.id);
+      if (!count) { await message.reply(`**${member.user.tag}** 目前没有警告记录。`); return; }
+      logReason = `${reason}（清除 ${count} 条警告）`;
+      resultText = `已清除 **${member.user.tag}** 的全部警告，共清除 **${count}** 次。`;
     } else if (action === 'unmute') await member.timeout(null, reason);
     else if (action === 'kick') await member.kick(reason);
     else if (action === 'ban') {
       await member.ban({ reason, deleteMessageSeconds: 0 });
       await deleteRecentMessagesFromMember(message.guild, member.user.id).catch((error) => console.error('Could not clean up banned member messages:', error));
     }
-    await message.reply(`已对 **${member.user.tag}** 执行 ${config.moderationPrefix}${action}${action === 'mute' ? `（${durationText}）` : ''}。`);
+    await message.reply(resultText);
     Promise.all([
-      logModeration(message.guild, config, action, member, durationText, reason, message.author, message.channel),
-      notifyModeratedUser(message.guild, action, member, durationText, reason, message.author, message.channel),
+      logModeration(message.guild, config, action, member, durationText, logReason, message.author, message.channel),
+      notifyModeratedUser(message.guild, action, member, durationText, logReason, message.author, message.channel),
     ]).catch(console.error);
   } catch (error) { console.error(`Prefix ${action} failed:`, error); await message.reply(`执行 ${config.moderationPrefix}${action} 失败，请检查 Bot 权限和身份组层级。`); }
 }
@@ -2813,7 +2887,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (commandName === 'ping') {
       await interaction.reply(`Pong！当前延迟：${client.ws.ping}ms`);
     } else if (commandName === 'help') {
-      await interaction.reply({ content: guildText(interaction.guild, '**可用指令**\n`/language` — 切换本服务器语言\n`/ping` — 检查机器人延迟\n`/help` — 查看帮助\n`/about` — 查看机器人信息\n`/message` — 查看消息统计\n`/welcome` — 设置欢迎离开\n`/roles` — 设置身份组面板\n`/autorole` — 设置自动身份组\n`/allrole` — 批量给予或卸下身份组\n`/say` — 发送普通文字\n`/announce` — 发送 Embed 面板\n`/moderation` — 设置惩罚日志\n`/serverstats` — 设置服务器统计\n`/partnership` — 设置服务器合作\n`/giveaway` — 设置抽奖\n`/warn` `/mute` `/unmute` `/kick` `/ban` `/unban` — 管理成员'), ephemeral: true });
+      await interaction.reply({ content: guildText(interaction.guild, '**可用指令**\n`/language` — 切换本服务器语言\n`/ping` — 检查机器人延迟\n`/help` — 查看帮助\n`/about` — 查看机器人信息\n`/message` — 查看消息统计\n`/welcome` — 设置欢迎离开\n`/roles` — 设置身份组面板\n`/autorole` — 设置自动身份组\n`/allrole` — 批量给予或卸下身份组\n`/say` — 发送普通文字\n`/announce` — 发送 Embed 面板\n`/moderation` — 设置惩罚日志\n`/serverstats` — 设置服务器统计\n`/partnership` — 设置服务器合作\n`/giveaway` — 设置抽奖\n`/warn` `/unwarn` `/clearwarn` `/mute` `/unmute` `/kick` `/ban` `/unban` — 管理成员'), ephemeral: true });
     } else if (commandName === 'language') {
       if (!(await canManage(interaction))) { await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以更改语言。', ephemeral: true }); return; }
       const selectedLanguage = interaction.options.getString('language', true);
@@ -2985,7 +3059,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         saveSettings();
         await interaction.reply({ content: '已取消当前频道的自动表情。', ephemeral: true });
       }
-    } else if (['mute', 'warn', 'unmute', 'kick', 'ban', 'unban'].includes(commandName)) {
+    } else if (['mute', 'warn', 'unwarn', 'clearwarn', 'unmute', 'kick', 'ban', 'unban'].includes(commandName)) {
       if (!(await canManage(interaction))) {
         await interaction.reply({ content: '只有拥有“管理服务器”权限，且服务器有机器人拥有者或在允许服务器列表中的成员可以使用。' });
         return;
