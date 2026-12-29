@@ -2005,6 +2005,45 @@ async function deleteMessagesInChannel(channel, amount, type = 'all') {
   return deletedCount;
 }
 
+async function deleteRecentMessagesFromMember(guild, userId) {
+  const cutoff = Date.now() - 48 * 60 * 60 * 1000;
+  let deletedCount = 0;
+  const channels = await guild.channels.fetch().catch((error) => {
+    console.error(`Could not fetch channels for ban cleanup in ${guild.id}:`, error.message);
+    return null;
+  });
+  if (!channels) return 0;
+  const textChannels = [...channels.values()].filter((channel) => [
+    ChannelType.GuildText,
+    ChannelType.GuildAnnouncement,
+    ChannelType.PublicThread,
+    ChannelType.PrivateThread,
+    ChannelType.AnnouncementThread,
+  ].includes(channel.type) && channel.messages?.fetch);
+  for (const channel of textChannels) {
+    let before;
+    while (true) {
+      const fetched = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) }).catch(() => null);
+      if (!fetched?.size) break;
+      const recentMessages = fetched.filter((message) => message.author?.id === userId && message.createdTimestamp >= cutoff);
+      if (recentMessages.size) {
+        try {
+          const deleted = await channel.bulkDelete(recentMessages, true);
+          deletedCount += deleted.size;
+        } catch {
+          for (const message of recentMessages.values()) {
+            if (await message.delete().then(() => true).catch(() => false)) deletedCount += 1;
+          }
+        }
+      }
+      const oldest = fetched.last();
+      if (!oldest || fetched.size < 100 || oldest.createdTimestamp < cutoff) break;
+      before = oldest.id;
+    }
+  }
+  return deletedCount;
+}
+
 async function registerCommands() {
   const rest = new REST({ version: '10' }).setToken(token);
   await rest.put(Routes.applicationCommands(clientId), { body: commands });
@@ -2528,6 +2567,7 @@ async function enforceGlobalBlacklistMember(member) {
   const canBan = Boolean(botMember?.permissions.has(PermissionFlagsBits.BanMembers) && member.bannable);
   if (canBan) {
     await member.ban({ reason, deleteMessageSeconds: 0 }).then(async () => {
+      await deleteRecentMessagesFromMember(member.guild, member.user.id).catch((error) => console.error('Could not clean up blacklisted member messages:', error));
       await notifyGuildOwnerOfBlacklist(member.guild, member.user, entry, 'banned');
       await logModeration(member.guild, getGuildSettings(member.guild.id), 'global-blacklist-ban', member, '', reason, client.user, null);
     }).catch(async (error) => {
@@ -2653,6 +2693,7 @@ async function performModeration(interaction, action) {
       await member.kick(reason);
     } else if (action === 'ban') {
       await member.ban({ reason, deleteMessageSeconds: 0 });
+      await deleteRecentMessagesFromMember(interaction.guild, member.user.id).catch((error) => console.error('Could not clean up banned member messages:', error));
     }
     await interaction.editReply({ content: `已对 **${targetUser.tag}** 执行 \/${action}${action === 'mute' ? `（${durationText}）` : ''}。` });
     Promise.all([
@@ -2698,10 +2739,7 @@ async function performPrefixModeration(message, action, args) {
     try {
       await message.guild.members.ban(target.id, { reason, deleteMessageSeconds: 0 });
       await message.reply(`已封禁不在本服务器的用户 **${target.tag}**。`);
-      Promise.all([
-        logModeration(message.guild, config, 'ban', target, '', reason, message.author, message.channel),
-        notifyModeratedUser(message.guild, 'ban', target, '', reason, message.author, message.channel),
-      ]).catch(console.error);
+      logModeration(message.guild, config, 'ban', target, '', reason, message.author, message.channel).catch(console.error);
     } catch (error) { console.error('Prefix ban absent user failed:', error); await message.reply('封禁失败，请检查 Bot 权限。'); }
     return;
   }
@@ -2722,7 +2760,10 @@ async function performPrefixModeration(message, action, args) {
       // 警告不改变成员状态，只记录日志并私讯成员。
     } else if (action === 'unmute') await member.timeout(null, reason);
     else if (action === 'kick') await member.kick(reason);
-    else if (action === 'ban') await member.ban({ reason, deleteMessageSeconds: 0 });
+    else if (action === 'ban') {
+      await member.ban({ reason, deleteMessageSeconds: 0 });
+      await deleteRecentMessagesFromMember(message.guild, member.user.id).catch((error) => console.error('Could not clean up banned member messages:', error));
+    }
     await message.reply(`已对 **${member.user.tag}** 执行 ${config.moderationPrefix}${action}${action === 'mute' ? `（${durationText}）` : ''}。`);
     Promise.all([
       logModeration(message.guild, config, action, member, durationText, reason, message.author, message.channel),
