@@ -330,6 +330,7 @@ function getGuildSettings(guildId) {
         mode: 'buttons',
       },
       moderationLogChannelId: '',
+      botLogChannelId: '',
       moderationPrefix: '!',
     serverStats: {
       enabled: false,
@@ -374,6 +375,9 @@ function getGuildSettings(guildId) {
   if (!['buttons', 'select'].includes(settings[guildId].rolePanel.mode)) settings[guildId].rolePanel.mode = 'buttons';
   if (!Object.prototype.hasOwnProperty.call(settings[guildId], 'moderationLogChannelId')) {
     settings[guildId].moderationLogChannelId = '';
+  }
+  if (!Object.prototype.hasOwnProperty.call(settings[guildId], 'botLogChannelId')) {
+    settings[guildId].botLogChannelId = '';
   }
   if (!Object.prototype.hasOwnProperty.call(settings[guildId], 'moderationPrefix')) {
     settings[guildId].moderationPrefix = '!';
@@ -1935,6 +1939,7 @@ const commandLocalizations = {
   kick: ['踢出', '踢出', 'kick'],
   ban: ['封禁', '封禁', 'ban'],
   unban: ['解除封禁', '解除封禁', 'unban'],
+  botlog: ['机器人日志', '機器人日誌', 'botlog'],
   language: ['语言', '語言', 'language'],
   delete: ['删除', '刪除', 'delete'],
   prefix: ['前缀设置', '前綴設定', 'prefix'],
@@ -1972,6 +1977,8 @@ const commands = [
   new SlashCommandBuilder().setName('moderation').setDescription('打开管理员惩罚系统设置。'),
   new SlashCommandBuilder().setName('prefix').setDescription('设置本服务器的 Prefix 指令符号。')
     .addStringOption((option) => option.setName('prefix').setDescription('1 至 3 个不含空格的字符，不能使用 `/`。').setRequired(true)),
+  new SlashCommandBuilder().setName('botlog').setDescription('设置记录机器人使用情况的频道。')
+    .addChannelOption((option) => option.setName('channel').setDescription('选择机器人日志频道。').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(true)),
   new SlashCommandBuilder().setName('serverstats').setDescription('打开服务器统计频道设置。'),
   new SlashCommandBuilder().setName('partnership').setDescription('打开服务器合作管理面板。'),
   new SlashCommandBuilder().setName('say').setDescription('让机器人发送普通文字。')
@@ -2283,8 +2290,10 @@ client.on(Events.MessageCreate, (message) => {
       const parts = message.content.slice(prefix.length).trim().split(/\s+/);
       const action = parts.shift()?.toLowerCase();
       if (action === 'delete') {
+        logBotUsage(message.guild, message.author, `${prefix}${action}`, message.channel, 'Prefix').catch((error) => console.error('Prefix usage log error:', error));
         performPrefixDelete(message, parts).catch((error) => console.error('Prefix delete error:', error));
       } else if (['mute', 'warn', 'unwarn', 'clearwarn', 'unmute', 'kick', 'ban', 'unban'].includes(action)) {
+        logBotUsage(message.guild, message.author, `${prefix}${action}`, message.channel, 'Prefix').catch((error) => console.error('Prefix usage log error:', error));
         const target = parts.shift();
         const duration = action === 'mute' ? parts.shift() : '';
         const reason = parts.join(' ');
@@ -2421,8 +2430,39 @@ async function createGuildSetupChannel(guild) {
   return channel;
 }
 
+async function createGuildBotLogChannel(guild) {
+  const config = getGuildSettings(guild.id);
+  const channelName = '📋・机器人日志';
+  const existing = config.botLogChannelId
+    ? await guild.channels.fetch(config.botLogChannelId).catch(() => null)
+    : guild.channels.cache.find((channel) => channel.name === channelName && channel.type === ChannelType.GuildText);
+  if (existing?.isTextBased?.()) {
+    if (config.botLogChannelId !== existing.id) { config.botLogChannelId = existing.id; saveSettings(); }
+    return existing;
+  }
+  const channel = await guild.channels.create({
+    name: channelName,
+    type: ChannelType.GuildText,
+    topic: '机器人指令使用记录｜仅管理员可见',
+    permissionOverwrites: [
+      { id: guild.id, deny: [PermissionFlagsBits.ViewChannel] },
+      { id: client.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.EmbedLinks] },
+    ],
+    reason: '创建机器人使用日志频道',
+  }).catch((error) => {
+    console.error(`Could not create bot log channel in ${guild.name}:`, error.message);
+    return null;
+  });
+  if (!channel) return null;
+  config.botLogChannelId = channel.id;
+  saveSettings();
+  await channel.send({ embeds: [new EmbedBuilder().setColor(0x5865f2).setTitle('机器人使用日志').setDescription('此频道记录成员使用机器人 Slash 和 Prefix 指令的情况。此频道仅服务器管理员可见。').setTimestamp()] }).catch(() => {});
+  return channel;
+}
+
 client.on(Events.GuildCreate, async (guild) => {
   await createGuildSetupChannel(guild);
+  await createGuildBotLogChannel(guild);
   for (const [userId, entry] of Object.entries(settings.globalBlacklist)) {
     await enforceGlobalBlacklistInGuild(guild, userId, entry).catch((error) => console.error('Could not enforce global blacklist:', error));
   }
@@ -2535,6 +2575,26 @@ async function notifyGuildOwnerOfBlacklist(guild, user, entry, result) {
   if (!recipients.length) return;
   const content = `全局黑名单通知：服务器 **${guild.name}**（ID：${guild.id}）\n用户 **${user.tag || user.id}**（ID：${user.id}）${result === 'banned' ? '已被机器人自动封禁' : '无法被机器人封禁，已禁止使用本机器人'}。\n原因：${entry.reason}`;
   await Promise.all(recipients.map((recipient) => recipient.send(content).catch(() => {})));
+}
+
+async function logBotUsage(guild, user, commandName, channel, commandType = 'Slash') {
+  const config = getGuildSettings(guild.id);
+  if (!config.botLogChannelId) return;
+  const logChannel = await guild.channels.fetch(config.botLogChannelId).catch(() => null);
+  if (!logChannel?.isTextBased()) return;
+  const embed = new EmbedBuilder()
+    .setColor(0x5865f2)
+    .setTitle('机器人使用记录')
+    .addFields(
+      { name: '使用者', value: `${user.tag || user.username || user.id}\nID：${user.id}`, inline: true },
+      { name: '指令', value: `\`${commandName}\``, inline: true },
+      { name: '类型', value: commandType, inline: true },
+      { name: '使用频道', value: channel ? `<#${channel.id}>\nID：${channel.id}` : '无频道', inline: true },
+      { name: '服务器', value: `${guild.name}\nID：${guild.id}`, inline: true },
+      { name: '使用时间', value: `<t:${Math.floor(Date.now() / 1000)}:F>`, inline: true },
+    )
+    .setTimestamp();
+  await logChannel.send({ embeds: [localizeResponseValue(guild, embed)], allowedMentions: { parse: [] } }).catch((error) => console.error('Could not write bot usage log:', error.message));
 }
 
 const blacklistUseNoticeCooldown = new Map();
@@ -2995,11 +3055,14 @@ client.on(Events.InteractionCreate, async (interaction) => {
       await interaction.reply({ content: '这个服务器没有启用此机器人。', ephemeral: true }).catch(() => {});
       return;
     }
+    if (interaction.isChatInputCommand()) {
+      logBotUsage(interaction.guild, interaction.user, `/${commandName}`, interaction.channel, 'Slash').catch((error) => console.error('Slash usage log error:', error));
+    }
   if (interaction.isChatInputCommand()) {
     if (commandName === 'ping') {
       await interaction.reply(`Pong！当前延迟：${client.ws.ping}ms`);
     } else if (commandName === 'help') {
-      await interaction.reply({ content: guildText(interaction.guild, '**可用指令**\n`/language` — 切换本服务器语言\n`/ping` — 检查机器人延迟\n`/help` — 查看帮助\n`/about` — 查看机器人信息\n`/message` — 查看消息统计\n`/welcome` — 设置欢迎离开\n`/roles` — 设置身份组面板\n`/autorole` — 设置自动身份组\n`/allrole` — 批量给予或卸下身份组\n`/say` — 发送普通文字\n`/announce` — 发送 Embed 面板\n`/moderation` — 设置惩罚日志\n`/prefix` — 设置服务器 Prefix\n`/serverstats` — 设置服务器统计\n`/partnership` — 设置服务器合作\n`/giveaway` — 设置抽奖\n`/warn` `/unwarn` `/clearwarn` `/mute` `/unmute` `/kick` `/ban` `/unban` — 管理成员'), ephemeral: true });
+      await interaction.reply({ content: guildText(interaction.guild, '**可用指令**\n`/language` — 切换本服务器语言\n`/ping` — 检查机器人延迟\n`/help` — 查看帮助\n`/about` — 查看机器人信息\n`/message` — 查看消息统计\n`/welcome` — 设置欢迎离开\n`/roles` — 设置身份组面板\n`/autorole` — 设置自动身份组\n`/allrole` — 批量给予或卸下身份组\n`/say` — 发送普通文字\n`/announce` — 发送 Embed 面板\n`/moderation` — 设置惩罚日志\n`/prefix` — 设置服务器 Prefix\n`/botlog` — 设置机器人使用日志频道\n`/serverstats` — 设置服务器统计\n`/partnership` — 设置服务器合作\n`/giveaway` — 设置抽奖\n`/warn` `/unwarn` `/clearwarn` `/mute` `/unmute` `/kick` `/ban` `/unban` — 管理成员'), ephemeral: true });
     } else if (commandName === 'language') {
       if (!(await canManage(interaction))) { await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以更改语言。', ephemeral: true }); return; }
       const selectedLanguage = interaction.options.getString('language', true);
@@ -3108,6 +3171,20 @@ client.on(Events.InteractionCreate, async (interaction) => {
       config.moderationPrefix = prefix;
       saveSettings();
       await interaction.reply({ content: `Prefix 已设置为：\`${prefix}\`。例如：\`${prefix}delete 消息ID\``, ephemeral: true });
+    } else if (commandName === 'botlog') {
+      if (!(await canManage(interaction))) {
+        await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以设置机器人日志频道。', ephemeral: true });
+        return;
+      }
+      const channel = interaction.options.getChannel('channel', true);
+      if (![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel.type)) {
+        await interaction.reply({ content: '请选择文字频道或公告频道。', ephemeral: true });
+        return;
+      }
+      const config = getGuildSettings(interaction.guild.id);
+      config.botLogChannelId = channel.id;
+      saveSettings();
+      await interaction.reply({ content: `机器人使用日志已设置到 ${channel}。之后的 Slash 和 Prefix 指令都会记录在这里。`, ephemeral: true });
     } else if (commandName === 'serverstats') {
       if (!(await canManage(interaction))) {
         await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以设置服务器统计。', ephemeral: true });
