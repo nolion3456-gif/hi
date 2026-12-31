@@ -629,14 +629,13 @@ function moderationPanelEmbed(guild, config) {
   return new EmbedBuilder()
     .setColor(0xed4245)
     .setTitle('管理员惩罚系统设置')
-    .setDescription(`惩罚日志频道：${config.moderationLogChannelId ? `<#${config.moderationLogChannelId}>` : '未设置'}\nPrefix 指令符号：\`${config.moderationPrefix}\`\n\n每次 warn、unwarn、clearwarn、mute、unmute、kick、ban、unban 操作都会记录到这个频道。`)
+    .setDescription(`惩罚日志频道：${config.moderationLogChannelId ? `<#${config.moderationLogChannelId}>` : '未设置'}\nPrefix 指令符号：\`${config.moderationPrefix}\`（使用 /prefix 修改）\n\n每次 warn、unwarn、clearwarn、mute、unmute、kick、ban、unban 操作都会记录到这个频道。`)
     .setFooter({ text: `${guild.name} · 只有拥有管理服务器权限者可以操作` });
 }
 
 function moderationPanelComponents() {
   return [new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('moderation_log_channel').setLabel('设置惩罚日志频道').setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId('moderation_prefix').setLabel('设置 Prefix 符号').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId('moderation_refresh').setLabel('刷新').setStyle(ButtonStyle.Secondary),
   )];
 }
@@ -1911,6 +1910,7 @@ const commandLocalizations = {
   unban: ['解除封禁', '解除封禁', 'unban'],
   language: ['语言', '語言', 'language'],
   delete: ['删除', '刪除', 'delete'],
+  prefix: ['前缀设置', '前綴設定', 'prefix'],
 };
 
 function localizeCommand(command) {
@@ -1943,6 +1943,8 @@ const commands = [
     .addStringOption((option) => option.setName('target').setDescription('选择操作对象。').setRequired(true)
       .addChoices({ name: '真人成员', value: 'humans' }, { name: '机器人', value: 'bots' }, { name: '全部成员', value: 'all' })),
   new SlashCommandBuilder().setName('moderation').setDescription('打开管理员惩罚系统设置。'),
+  new SlashCommandBuilder().setName('prefix').setDescription('设置本服务器的 Prefix 指令符号。')
+    .addStringOption((option) => option.setName('prefix').setDescription('1 至 3 个不含空格的字符，不能使用 `/`。').setRequired(true)),
   new SlashCommandBuilder().setName('serverstats').setDescription('打开服务器统计频道设置。'),
   new SlashCommandBuilder().setName('partnership').setDescription('打开服务器合作管理面板。'),
   new SlashCommandBuilder().setName('say').setDescription('让机器人发送普通文字。')
@@ -2043,6 +2045,59 @@ async function deleteMessagesInChannel(channel, amount, type = 'all') {
     before = oldest.id;
   }
   return deletedCount;
+}
+
+function isMessageId(value) {
+  return /^\d{15,25}$/.test(String(value || ''));
+}
+
+async function deleteMessagesByIds(channel, ids) {
+  if (!ids.length || !ids.every(isMessageId)) return { error: '消息 ID 格式无效。' };
+  if (ids.length === 1) {
+    const message = await channel.messages.fetch(ids[0]).catch(() => null);
+    if (!message) return { error: '找不到这个消息，或 Bot 无法读取这个消息。' };
+    return await message.delete().then(() => ({ count: 1 })).catch(() => ({ error: '删除消息失败，请检查 Bot 的管理消息权限。' }));
+  }
+
+  let olderId = ids[0];
+  let newerId = ids[1];
+  if (BigInt(olderId) > BigInt(newerId)) [olderId, newerId] = [newerId, olderId];
+  const olderMessage = await channel.messages.fetch(olderId).catch(() => null);
+  const newerMessage = await channel.messages.fetch(newerId).catch(() => null);
+  if (!olderMessage || !newerMessage) return { error: '找不到范围起点或终点消息，请确认两个 ID 都属于当前频道。' };
+
+  const messages = new Map([[olderMessage.id, olderMessage], [newerMessage.id, newerMessage]]);
+  let before = newerId;
+  while (messages.size <= 1000) {
+    const fetched = await channel.messages.fetch({ limit: 100, before }).catch(() => null);
+    if (!fetched?.size) break;
+    for (const message of fetched.values()) {
+      if (BigInt(message.id) < BigInt(olderId)) break;
+      if (BigInt(message.id) <= BigInt(newerId)) messages.set(message.id, message);
+    }
+    const oldest = fetched.last();
+    if (!oldest || BigInt(oldest.id) <= BigInt(olderId) || fetched.size < 100) break;
+    before = oldest.id;
+  }
+  if (!messages.has(olderId) || !messages.has(newerId)) return { error: '无法完整读取指定消息范围。' };
+  if (messages.size > 1000) return { error: '指定范围超过 1000 条消息，未执行删除。' };
+
+  let deletedCount = 0;
+  const allMessages = [...messages.values()];
+  for (let index = 0; index < allMessages.length; index += 100) {
+    const batch = allMessages.slice(index, index + 100);
+    const recent = batch.filter((message) => Date.now() - message.createdTimestamp < 14 * 86_400_000);
+    const old = batch.filter((message) => Date.now() - message.createdTimestamp >= 14 * 86_400_000);
+    if (recent.length) {
+      try {
+        deletedCount += (await channel.bulkDelete(recent, true)).size;
+      } catch {
+        for (const message of recent) if (await message.delete().then(() => true).catch(() => false)) deletedCount += 1;
+      }
+    }
+    for (const message of old) if (await message.delete().then(() => true).catch(() => false)) deletedCount += 1;
+  }
+  return { count: deletedCount };
 }
 
 async function deleteRecentMessagesFromMember(guild, userId) {
@@ -2156,6 +2211,33 @@ async function handleAutoReactionMessage(message) {
   })));
 }
 
+async function performPrefixDelete(message, ids) {
+  if (!isBotOwner(message.author.id) && !message.member?.permissions.has(PermissionFlagsBits.ManageMessages)) {
+    await message.reply('只有拥有“管理消息”权限的成员可以使用删除指令。');
+    return;
+  }
+  if (!message.channel?.isTextBased?.() || !message.channel.messages) {
+    await message.reply('当前频道不支持删除消息。');
+    return;
+  }
+  if (ids.length < 1 || ids.length > 3) {
+    await message.reply('用法：delete 消息ID，或 delete 起始消息ID to 结束消息ID；范围最多 1000 条。');
+    return;
+  }
+  const normalizedIds = ids[1]?.toLowerCase() === 'to' ? [ids[0], ids[2]] : ids;
+  if (normalizedIds.length !== 1 && normalizedIds.length !== 2) {
+    await message.reply('用法：delete 消息ID，或 delete 起始消息ID to 结束消息ID；范围最多 1000 条。');
+    return;
+  }
+  const botMember = await fetchBotMember(message.guild);
+  if (!botMember?.permissionsIn(message.channel).has(PermissionFlagsBits.ManageMessages | PermissionFlagsBits.ReadMessageHistory)) {
+    await message.reply('Bot 在当前频道缺少“管理消息”或“读取消息历史”权限。');
+    return;
+  }
+  const result = await deleteMessagesByIds(message.channel, normalizedIds);
+  await message.reply(result.error || `已删除 ${result.count} 条消息。`);
+}
+
 client.on(Events.MessageCreate, (message) => {
   if (message.author.bot) return;
   handleOwnerBlacklistPrefix(message).then((handled) => {
@@ -2173,7 +2255,9 @@ client.on(Events.MessageCreate, (message) => {
     if (message.content.startsWith(prefix)) {
       const parts = message.content.slice(prefix.length).trim().split(/\s+/);
       const action = parts.shift()?.toLowerCase();
-      if (['mute', 'warn', 'unwarn', 'clearwarn', 'unmute', 'kick', 'ban', 'unban'].includes(action)) {
+      if (action === 'delete') {
+        performPrefixDelete(message, parts).catch((error) => console.error('Prefix delete error:', error));
+      } else if (['mute', 'warn', 'unwarn', 'clearwarn', 'unmute', 'kick', 'ban', 'unban'].includes(action)) {
         const target = parts.shift();
         const duration = action === 'mute' ? parts.shift() : '';
         const reason = parts.join(' ');
@@ -2887,7 +2971,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (commandName === 'ping') {
       await interaction.reply(`Pong！当前延迟：${client.ws.ping}ms`);
     } else if (commandName === 'help') {
-      await interaction.reply({ content: guildText(interaction.guild, '**可用指令**\n`/language` — 切换本服务器语言\n`/ping` — 检查机器人延迟\n`/help` — 查看帮助\n`/about` — 查看机器人信息\n`/message` — 查看消息统计\n`/welcome` — 设置欢迎离开\n`/roles` — 设置身份组面板\n`/autorole` — 设置自动身份组\n`/allrole` — 批量给予或卸下身份组\n`/say` — 发送普通文字\n`/announce` — 发送 Embed 面板\n`/moderation` — 设置惩罚日志\n`/serverstats` — 设置服务器统计\n`/partnership` — 设置服务器合作\n`/giveaway` — 设置抽奖\n`/warn` `/unwarn` `/clearwarn` `/mute` `/unmute` `/kick` `/ban` `/unban` — 管理成员'), ephemeral: true });
+      await interaction.reply({ content: guildText(interaction.guild, '**可用指令**\n`/language` — 切换本服务器语言\n`/ping` — 检查机器人延迟\n`/help` — 查看帮助\n`/about` — 查看机器人信息\n`/message` — 查看消息统计\n`/welcome` — 设置欢迎离开\n`/roles` — 设置身份组面板\n`/autorole` — 设置自动身份组\n`/allrole` — 批量给予或卸下身份组\n`/say` — 发送普通文字\n`/announce` — 发送 Embed 面板\n`/moderation` — 设置惩罚日志\n`/prefix` — 设置服务器 Prefix\n`/serverstats` — 设置服务器统计\n`/partnership` — 设置服务器合作\n`/giveaway` — 设置抽奖\n`/warn` `/unwarn` `/clearwarn` `/mute` `/unmute` `/kick` `/ban` `/unban` — 管理成员'), ephemeral: true });
     } else if (commandName === 'language') {
       if (!(await canManage(interaction))) { await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以更改语言。', ephemeral: true }); return; }
       const selectedLanguage = interaction.options.getString('language', true);
@@ -2982,6 +3066,20 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
       const config = getGuildSettings(interaction.guild.id);
       await interaction.reply({ embeds: [moderationPanelEmbed(interaction.guild, config)], components: moderationPanelComponents(), ephemeral: true });
+    } else if (commandName === 'prefix') {
+      if (!(await canManage(interaction))) {
+        await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以设置 Prefix。', ephemeral: true });
+        return;
+      }
+      const prefix = interaction.options.getString('prefix', true).trim();
+      if (!prefix || prefix.length > 3 || /\s/.test(prefix) || prefix.startsWith('/')) {
+        await interaction.reply({ content: 'Prefix 必须是 1 至 3 个不含空格的字符，不能使用 `/`。', ephemeral: true });
+        return;
+      }
+      const config = getGuildSettings(interaction.guild.id);
+      config.moderationPrefix = prefix;
+      saveSettings();
+      await interaction.reply({ content: `Prefix 已设置为：\`${prefix}\`。例如：\`${prefix}delete 消息ID\``, ephemeral: true });
     } else if (commandName === 'serverstats') {
       if (!(await canManage(interaction))) {
         await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以设置服务器统计。', ephemeral: true });
