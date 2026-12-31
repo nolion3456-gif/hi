@@ -2497,6 +2497,7 @@ async function logModeration(guild, config, action, target, duration, reason, ex
 
 async function notifyModeratedUser(guild, action, target, duration, reason, executor, actionChannel) {
   const user = target.user || target;
+  if (user?.bot && ['ban', 'kick'].includes(action)) return;
   if (!user?.send) return;
   const embed = moderationEmbed(guild, action, target, duration, reason, executor, actionChannel, true);
   await user.send({ embeds: [embed] }).catch(() => console.warn(`Could not DM ${user.tag || user.id}.`));
