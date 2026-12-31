@@ -684,9 +684,7 @@ function serverStatsComponents(stats) {
   return [
     new ActionRowBuilder().addComponents(menu),
     new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId('serverstats_setup').setLabel('设置频道名称').setStyle(ButtonStyle.Primary),
-      new ButtonBuilder().setCustomId('serverstats_more_setup').setLabel('设置更多名称').setStyle(ButtonStyle.Primary),
-      new ButtonBuilder().setCustomId('serverstats_extra_setup').setLabel('设置新增名称').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId('serverstats_names_setup').setLabel('设置所有频道名称').setStyle(ButtonStyle.Primary),
       new ButtonBuilder().setCustomId('serverstats_update').setLabel('刷新').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('serverstats_toggle').setLabel(stats.enabled ? '关闭统计' : '开启统计').setStyle(stats.enabled ? ButtonStyle.Danger : ButtonStyle.Success),
     ),
@@ -769,6 +767,16 @@ async function performServerStatsUpdate(guild) {
     saveSettings();
   }
   await category.permissionOverwrites.edit(guild.id, { Connect: false }).catch(() => {});
+  const botMember = await fetchBotMember(guild);
+  if (!botMember?.permissions.has(PermissionFlagsBits.ManageChannels | PermissionFlagsBits.ViewChannel)) {
+    console.error(`Cannot update server stats in ${guild.id}: Bot needs ViewChannel and ManageChannels permissions.`);
+    return;
+  }
+  await category.permissionOverwrites.edit(botMember.id, {
+    ViewChannel: true,
+    Connect: true,
+    ManageChannels: true,
+  }).catch(() => {});
   const values = {
     total: members.size || guild.memberCount,
     humans: members.filter((member) => !member.user.bot).size,
@@ -794,7 +802,14 @@ async function performServerStatsUpdate(guild) {
     ['boostLevelChannelId', 'boostLevelName', 'showBoostLevel', values.boostLevel],
   ];
   for (const [channelKey, nameKey, showKey, count] of definitions) {
-    let channel = stats[channelKey] ? await guild.channels.fetch(stats[channelKey]).catch(() => null) : null;
+    let channel = stats[channelKey] ? guild.channels.cache.get(stats[channelKey]) || null : null;
+    if (stats[channelKey] && !channel) {
+      channel = await guild.channels.fetch(stats[channelKey]).catch((error) => {
+        if (error.code !== 10003) console.error(`Could not fetch stats channel ${stats[channelKey]} in ${guild.id}:`, error.message);
+        return error.code === 10003 ? null : undefined;
+      });
+      if (channel === undefined) continue;
+    }
     if (!stats[showKey]) {
       if (channel) await channel.delete('关闭服务器统计项目').catch(() => {});
       stats[channelKey] = '';
@@ -802,14 +817,21 @@ async function performServerStatsUpdate(guild) {
     }
     const desiredName = stats[nameKey].replaceAll('{count}', String(count)).slice(0, 100);
     if (!channel || channel.type !== ChannelType.GuildVoice) {
-      channel = guild.channels.cache.find((candidate) => candidate.type === ChannelType.GuildVoice && candidate.parentId === category.id && candidate.name === desiredName) || null;
+      const desiredPrefix = desiredName.split(/[：:]/)[0];
+      const existingChannel = guild.channels.cache.find((candidate) => candidate.type === ChannelType.GuildVoice
+        && candidate.parentId === category.id
+        && (candidate.name === desiredName || (desiredPrefix && candidate.name.startsWith(desiredPrefix))));
+      channel = existingChannel || null;
     }
     if (!channel) {
       channel = await guild.channels.create({
         name: desiredName,
         type: ChannelType.GuildVoice,
         parent: category.id,
-        permissionOverwrites: [{ id: guild.id, deny: [PermissionFlagsBits.Connect] }],
+        permissionOverwrites: [
+          { id: guild.id, deny: [PermissionFlagsBits.Connect] },
+          { id: botMember.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect, PermissionFlagsBits.ManageChannels] },
+        ],
         reason: '创建服务器统计频道',
       }).catch((error) => { console.error('Could not create stats channel:', error); return null; });
       if (!channel) continue;
@@ -819,6 +841,11 @@ async function performServerStatsUpdate(guild) {
       saveSettings();
     }
     if (channel.parentId !== category.id) await channel.setParent(category.id).catch(() => {});
+    await channel.permissionOverwrites.edit(botMember.id, {
+      ViewChannel: true,
+      Connect: true,
+      ManageChannels: true,
+    }).catch(() => {});
     await channel.permissionOverwrites.edit(guild.id, { Connect: false }).catch(() => {});
     await channel.setName(desiredName).catch(console.error);
   }
@@ -3825,12 +3852,18 @@ client.on(Events.InteractionCreate, async (interaction) => {
         saveSettings();
         await interaction.editReply({ embeds: [giveawayPanelEmbed(interaction.guild, Object.values(settings.giveaways))], components: giveawayPanelButtons(Object.values(settings.giveaways), interaction.guild.id) });
       }
-    } else if (interaction.customId === 'serverstats_setup') {
-      await interaction.showModal(serverStatsModal(config.serverStats));
-    } else if (interaction.customId === 'serverstats_more_setup') {
-      await interaction.showModal(serverStatsMoreModal(config.serverStats));
-    } else if (interaction.customId === 'serverstats_extra_setup') {
-      await interaction.showModal(serverStatsExtraModal(config.serverStats));
+    } else if (interaction.customId === 'serverstats_names_setup' || interaction.customId === 'serverstats_setup') {
+      const menu = new StringSelectMenuBuilder()
+        .setCustomId('serverstats_names_menu')
+        .setPlaceholder('选择要设置的频道名称类别')
+        .setMinValues(1)
+        .setMaxValues(1)
+        .addOptions(
+          { label: '基础统计名称', value: 'basic', description: '总人数、真人、在线、机器人' },
+          { label: '扩展统计名称', value: 'more', description: '身份组、频道、加成、加成人数' },
+          { label: '新增统计名称', value: 'extra', description: '下线人数、加成等级' },
+        );
+      await interaction.reply({ content: '请选择要设置的统计频道名称类别：', components: [new ActionRowBuilder().addComponents(menu)], ephemeral: true });
     } else if (interaction.customId === 'serverstats_update') {
       config.serverStats.enabled = true;
       await interaction.deferUpdate();
@@ -4151,6 +4184,16 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
     }
     await interaction.reply({ content: results.length ? results.join('\n') : '没有找到可操作的身份组。', ephemeral: true });
+    return;
+  }
+
+  if (interaction.isStringSelectMenu() && interaction.customId === 'serverstats_names_menu') {
+    const modal = {
+      basic: serverStatsModal,
+      more: serverStatsMoreModal,
+      extra: serverStatsExtraModal,
+    }[interaction.values[0]];
+    if (modal) await interaction.showModal(modal(config.serverStats));
     return;
   }
 
