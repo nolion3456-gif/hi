@@ -2299,13 +2299,13 @@ client.on(Events.MessageCreate, (message) => {
       const parts = message.content.slice(prefix.length).trim().split(/\s+/);
       const action = parts.shift()?.toLowerCase();
       if (action === 'delete') {
-        logBotUsage(message.guild, message.author, `${prefix}${action}`, message.channel, 'Prefix').catch((error) => console.error('Prefix usage log error:', error));
+        logBotUsage(message.guild, message.author, `${prefix}${action}`, message.channel, 'Prefix', `删除参数：${parts.join(' ') || '未填写'}`).catch((error) => console.error('Prefix usage log error:', error));
         performPrefixDelete(message, parts).catch((error) => console.error('Prefix delete error:', error));
       } else if (['mute', 'warn', 'unwarn', 'clearwarn', 'unmute', 'kick', 'ban', 'unban'].includes(action)) {
-        logBotUsage(message.guild, message.author, `${prefix}${action}`, message.channel, 'Prefix').catch((error) => console.error('Prefix usage log error:', error));
         const target = parts.shift();
         const duration = action === 'mute' ? parts.shift() : '';
         const reason = parts.join(' ');
+        logBotUsage(message.guild, message.author, `${prefix}${action}`, message.channel, 'Prefix', `对象：${target || '未填写'}${duration ? `\n时长：${duration}` : ''}${reason ? `\n原因：${reason}` : ''}`).catch((error) => console.error('Prefix usage log error:', error));
         performPrefixModeration(message, action, { target, duration, reason }).catch((error) => console.error('Prefix moderation error:', error));
       }
     }
@@ -2595,7 +2595,7 @@ async function notifyGuildOwnerOfBlacklist(guild, user, entry, result) {
   await Promise.all(recipients.map((recipient) => recipient.send(content).catch(() => {})));
 }
 
-async function logBotUsage(guild, user, commandName, channel, commandType = 'Slash') {
+async function logBotUsage(guild, user, commandName, channel, commandType = 'Slash', details = '') {
   const config = getGuildSettings(guild.id);
   if (!config.botLogChannelId) return;
   const logChannel = await guild.channels.fetch(config.botLogChannelId).catch(() => null);
@@ -2607,12 +2607,40 @@ async function logBotUsage(guild, user, commandName, channel, commandType = 'Sla
       { name: '使用者', value: `${user.tag || user.username || user.id}\nID：${user.id}`, inline: true },
       { name: '指令', value: `\`${commandName}\``, inline: true },
       { name: '类型', value: commandType, inline: true },
+      ...(details ? [{ name: '具体操作', value: details.slice(0, 1024), inline: false }] : []),
       { name: '使用频道', value: channel ? `<#${channel.id}>\nID：${channel.id}` : '无频道', inline: true },
       { name: '服务器', value: `${guild.name}\nID：${guild.id}`, inline: true },
       { name: '使用时间', value: `<t:${Math.floor(Date.now() / 1000)}:F>`, inline: true },
     )
     .setTimestamp();
   await logChannel.send({ embeds: [localizeResponseValue(guild, embed)], allowedMentions: { parse: [] } }).catch((error) => console.error('Could not write bot usage log:', error.message));
+}
+
+function interactionCommandDetails(interaction, commandName) {
+  if (commandName === 'autorole') {
+    if (interaction.options.getBoolean('disable') === true) return '关闭全部自动身份组';
+    const role = interaction.options.getRole('role');
+    return role ? `兼容模式：真人和机器人自动身份组均设置为 ${role}（ID：${role.id}）` : '打开真人/机器人自动身份组设置面板';
+  }
+  if (commandName === 'autoreaction') {
+    const subcommand = interaction.options.data.find((option) => option.type === 1)?.name || '未知操作';
+    const emojis = interaction.options.getString('emojis');
+    return emojis ? `${subcommand === 'set' ? '设置' : subcommand} 当前频道自动表情：${emojis}` : `${subcommand} 当前频道自动表情`;
+  }
+  const optionLabels = { amount: '数量', type: '类型', prefix: 'Prefix', channel: '频道', language: '语言', action: '操作', target: '对象', role: '身份组', content: '内容', refresh_seconds: '刷新秒数', all_channels: '所有频道' };
+  const values = [];
+  const visit = (option) => {
+    if (option.options) option.options.forEach(visit);
+    if (option.name && option.value !== undefined) {
+      let value = option.value;
+      if (option.type === 8) value = `<@&${value}>`;
+      else if (option.type === 7) value = `<#${value}>`;
+      else if (option.type === 6) value = `<@${value}>`;
+      values.push(`${optionLabels[option.name] || option.name}：${value}`);
+    }
+  };
+  (interaction.options.data || []).forEach(visit);
+  return values.join('\n') || '无额外参数';
 }
 
 const blacklistUseNoticeCooldown = new Map();
@@ -3074,7 +3102,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
     if (interaction.isChatInputCommand()) {
-      logBotUsage(interaction.guild, interaction.user, `/${commandName}`, interaction.channel, 'Slash').catch((error) => console.error('Slash usage log error:', error));
+      const details = interactionCommandDetails(interaction, commandName);
+      logBotUsage(interaction.guild, interaction.user, `/${commandName}`, interaction.channel, 'Slash', details).catch((error) => console.error('Slash usage log error:', error));
     }
   if (interaction.isChatInputCommand()) {
     if (commandName === 'ping') {
@@ -3829,6 +3858,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       config.autoBotRoleIds = [];
       config.autoRoleId = '';
       saveSettings();
+      logBotUsage(interaction.guild, interaction.user, 'autorole：关闭全部自动身份组', interaction.channel, '面板', '真人成员和机器人自动身份组均已清除').catch((error) => console.error('Autorole usage log error:', error));
       await interaction.update({ content: '已关闭自动身份组。之后加入的新成员不会自动获得身份组。', components: [] });
       return;
     }
@@ -4195,6 +4225,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       config.autoRoleId = config.autoRoleIds[0] || '';
       saveSettings();
       const category = interaction.customId === 'autorole_bot_select' ? '机器人' : '真人成员';
+      logBotUsage(interaction.guild, interaction.user, `autorole：设置${category}自动身份组`, interaction.channel, '面板', `${roles.length} 个身份组：${roles.map((item) => `${item}（ID：${item.id}）`).join('、')}`).catch((error) => console.error('Autorole usage log error:', error));
       await interaction.update({ content: `已保存 ${roles.length} 个${category}自动身份组：${roles.join('、')}。`, components: [] });
       return;
     }
