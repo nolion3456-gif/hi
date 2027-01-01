@@ -907,6 +907,12 @@ function formatDuration(milliseconds) {
   return `${Math.ceil(milliseconds / 1000)}秒`;
 }
 
+async function applyLatestMute(member, duration, reason) {
+  // 重新获取成员状态后再提交 timeout，明确以本次指令的时刻覆盖旧的禁言结束时间。
+  const freshMember = await member.fetch().catch(() => member);
+  await freshMember.timeout(duration, reason);
+}
+
 function giveawayEmbed(giveaway, ended = false) {
   const participantCount = giveaway.entries?.length || 0;
   const totalTickets = giveaway.entryWeights || participantCount;
@@ -2944,7 +2950,7 @@ async function performModeration(interaction, action) {
         return;
       }
       durationText = formatDuration(duration);
-      await member.timeout(duration, reason);
+      await applyLatestMute(member, duration, reason);
     } else if (action === 'warn') {
       const count = addWarnRecord(interaction.guild.id, member.id, reason, interaction.user.id);
       resultText = `已对 **${targetUser.tag}** 执行 \/warn，目前共有 **${count}** 次警告。`;
@@ -3035,7 +3041,7 @@ async function performPrefixModeration(message, action, args) {
       const duration = parseDuration(args.duration);
       if (!duration) { await message.reply('用法：mute @成员 10m 原因；时长最长 28 天。'); return; }
       durationText = formatDuration(duration);
-      await member.timeout(duration, reason);
+      await applyLatestMute(member, duration, reason);
       resultText = `已对 **${member.user.tag}** 执行 ${config.moderationPrefix}mute（${durationText}）。`;
     } else if (action === 'warn') {
       const count = addWarnRecord(message.guild.id, member.id, reason, message.author.id);
