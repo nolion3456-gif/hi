@@ -324,6 +324,8 @@ function getGuildSettings(guildId) {
       dmWelcomeMessage: '欢迎你加入 **{server}**！',
       autoRoleId: '',
       autoRoleIds: [],
+      autoHumanRoleIds: [],
+      autoBotRoleIds: [],
       rolePanel: {
         title: '身份组领取面板',
         description: '点击下方按钮领取或取消对应身份组。',
@@ -368,6 +370,8 @@ function getGuildSettings(guildId) {
   if (!Array.isArray(settings[guildId].autoRoleIds)) {
     settings[guildId].autoRoleIds = settings[guildId].autoRoleId ? [settings[guildId].autoRoleId] : [];
   }
+  if (!Array.isArray(settings[guildId].autoHumanRoleIds)) settings[guildId].autoHumanRoleIds = [...settings[guildId].autoRoleIds];
+  if (!Array.isArray(settings[guildId].autoBotRoleIds)) settings[guildId].autoBotRoleIds = [...settings[guildId].autoRoleIds];
   if (!settings[guildId].rolePanel) {
     settings[guildId].rolePanel = {
       title: '身份组领取面板',
@@ -2498,7 +2502,7 @@ async function sendWelcome(member) {
 async function applyAutoRole(member) {
   if (!(await isGuildUsable(member.guild))) return;
   const config = getGuildSettings(member.guild.id);
-  const roleIds = [...new Set(Array.isArray(config.autoRoleIds) ? config.autoRoleIds : (config.autoRoleId ? [config.autoRoleId] : []))];
+  const roleIds = [...new Set(member.user.bot ? config.autoBotRoleIds : config.autoHumanRoleIds)];
   if (!roleIds.length) return;
   const botMember = await fetchBotMember(member.guild);
   if (!botMember?.permissions.has(PermissionFlagsBits.ManageRoles)) {
@@ -3131,22 +3135,30 @@ client.on(Events.InteractionCreate, async (interaction) => {
       const config = getGuildSettings(interaction.guild.id);
       if (disable) {
         config.autoRoleIds = [];
+        config.autoHumanRoleIds = [];
+        config.autoBotRoleIds = [];
         config.autoRoleId = '';
         saveSettings();
         await interaction.reply({ content: '已关闭自动身份组。之后加入的新成员不会自动获得身份组。', ephemeral: true });
         return;
       }
       if (!role) {
-        const current = config.autoRoleIds.map((id) => `<@&${id}>`).join('、') || '未设置';
-        const menu = new RoleSelectMenuBuilder()
-          .setCustomId('autorole_select')
-          .setPlaceholder('选择要自动发放的身份组（可多选）')
+        const humanCurrent = config.autoHumanRoleIds.map((id) => `<@&${id}>`).join('、') || '未设置';
+        const botCurrent = config.autoBotRoleIds.map((id) => `<@&${id}>`).join('、') || '未设置';
+        const humanMenu = new RoleSelectMenuBuilder()
+          .setCustomId('autorole_human_select')
+          .setPlaceholder('选择真人成员自动身份组（可多选）')
+          .setMinValues(1)
+          .setMaxValues(25);
+        const botMenu = new RoleSelectMenuBuilder()
+          .setCustomId('autorole_bot_select')
+          .setPlaceholder('选择机器人自动身份组（可多选）')
           .setMinValues(1)
           .setMaxValues(25);
         const clearButton = new ButtonBuilder().setCustomId('autorole_clear').setLabel('关闭自动身份组').setStyle(ButtonStyle.Danger);
         await interaction.reply({
-          content: `当前自动身份组：${current}\n请选择一个或多个身份组；选择完成后会立即保存。`,
-          components: [new ActionRowBuilder().addComponents(menu), new ActionRowBuilder().addComponents(clearButton)],
+          content: `真人成员自动身份组：${humanCurrent}\n机器人自动身份组：${botCurrent}\n请选择对应类别的身份组；每次选择完成后会立即保存。`,
+          components: [new ActionRowBuilder().addComponents(humanMenu), new ActionRowBuilder().addComponents(botMenu), new ActionRowBuilder().addComponents(clearButton)],
           ephemeral: true,
         });
         return;
@@ -3157,6 +3169,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
         return;
       }
       config.autoRoleIds = [role.id];
+      config.autoHumanRoleIds = [role.id];
+      config.autoBotRoleIds = [role.id];
       config.autoRoleId = role.id;
       saveSettings();
       await interaction.reply({ content: `已开启自动身份组。新加入成员会自动获得 ${role}。`, ephemeral: true });
@@ -3811,6 +3825,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (interaction.customId === 'autorole_clear') {
       if (!(await canManage(interaction))) { await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以设置自动身份组。', ephemeral: true }); return; }
       config.autoRoleIds = [];
+      config.autoHumanRoleIds = [];
+      config.autoBotRoleIds = [];
       config.autoRoleId = '';
       saveSettings();
       await interaction.update({ content: '已关闭自动身份组。之后加入的新成员不会自动获得身份组。', components: [] });
@@ -4160,7 +4176,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
   }
 
   if (interaction.isRoleSelectMenu()) {
-    if (interaction.customId === 'autorole_select') {
+    if (['autorole_human_select', 'autorole_bot_select'].includes(interaction.customId)) {
       if (!(await canManage(interaction))) { await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以设置自动身份组。', ephemeral: true }); return; }
       const botMember = await fetchBotMember(interaction.guild);
       if (!botMember?.permissions.has(PermissionFlagsBits.ManageRoles)) { await interaction.reply({ content: 'Bot 没有管理身份组权限。', ephemeral: true }); return; }
@@ -4172,10 +4188,14 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
       if (!roles.length) { await interaction.reply({ content: '选择的身份组不存在或无法由机器人管理，请重新选择。', ephemeral: true }); return; }
       const config = getGuildSettings(interaction.guild.id);
-      config.autoRoleIds = roles.map((item) => item.id);
-      config.autoRoleId = roles[0].id;
+      const selectedIds = roles.map((item) => item.id);
+      if (interaction.customId === 'autorole_bot_select') config.autoBotRoleIds = selectedIds;
+      else config.autoHumanRoleIds = selectedIds;
+      config.autoRoleIds = [...new Set([...config.autoHumanRoleIds, ...config.autoBotRoleIds])];
+      config.autoRoleId = config.autoRoleIds[0] || '';
       saveSettings();
-      await interaction.update({ content: `已保存 ${roles.length} 个自动身份组：${roles.join('、')}。`, components: [] });
+      const category = interaction.customId === 'autorole_bot_select' ? '机器人' : '真人成员';
+      await interaction.update({ content: `已保存 ${roles.length} 个${category}自动身份组：${roles.join('、')}。`, components: [] });
       return;
     }
     if (interaction.customId.startsWith('giveaway_winner_role_select:')) {
