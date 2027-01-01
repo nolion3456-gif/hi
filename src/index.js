@@ -323,6 +323,7 @@ function getGuildSettings(guildId) {
       dmWelcome: false,
       dmWelcomeMessage: '欢迎你加入 **{server}**！',
       autoRoleId: '',
+      autoRoleIds: [],
       rolePanel: {
         title: '身份组领取面板',
         description: '点击下方按钮领取或取消对应身份组。',
@@ -364,6 +365,9 @@ function getGuildSettings(guildId) {
   if (!['zh-CN', 'zh-TW'].includes(settings[guildId].language)) settings[guildId].language = 'zh-CN';
   if (!Object.prototype.hasOwnProperty.call(settings[guildId], 'setupChannelId')) settings[guildId].setupChannelId = '';
   if (!Object.prototype.hasOwnProperty.call(settings[guildId], 'autoRoleId')) settings[guildId].autoRoleId = '';
+  if (!Array.isArray(settings[guildId].autoRoleIds)) {
+    settings[guildId].autoRoleIds = settings[guildId].autoRoleId ? [settings[guildId].autoRoleId] : [];
+  }
   if (!settings[guildId].rolePanel) {
     settings[guildId].rolePanel = {
       title: '身份组领取面板',
@@ -1967,7 +1971,8 @@ const commands = [
   new SlashCommandBuilder().setName('welcome').setDescription('打开欢迎和离开设置面板。'),
   new SlashCommandBuilder().setName('roles').setDescription('打开身份组面板设置。'),
   new SlashCommandBuilder().setName('autorole').setDescription('设置新成员自动获得的身份组。')
-    .addRoleOption((option) => option.setName('role').setDescription('选择自动发放的身份组；不填写则关闭。').setRequired(false)),
+    .addRoleOption((option) => option.setName('role').setDescription('兼容旧用法：选择一个自动发放的身份组。').setRequired(false))
+    .addBooleanOption((option) => option.setName('disable').setDescription('是否关闭自动身份组。').setRequired(false)),
   new SlashCommandBuilder().setName('allrole').setDescription('给服务器成员批量添加或移除身份组。')
     .addRoleOption((option) => option.setName('role').setDescription('要操作的身份组。').setRequired(true))
     .addStringOption((option) => option.setName('action').setDescription('选择给予或卸下身份组。').setRequired(true)
@@ -2492,15 +2497,24 @@ async function sendWelcome(member) {
 
 async function applyAutoRole(member) {
   if (!(await isGuildUsable(member.guild))) return;
-  const roleId = getGuildSettings(member.guild.id).autoRoleId;
-  if (!roleId) return;
-  const role = await member.guild.roles.fetch(roleId).catch(() => null);
+  const config = getGuildSettings(member.guild.id);
+  const roleIds = [...new Set(Array.isArray(config.autoRoleIds) ? config.autoRoleIds : (config.autoRoleId ? [config.autoRoleId] : []))];
+  if (!roleIds.length) return;
   const botMember = await fetchBotMember(member.guild);
-  if (!role || role.managed || !botMember?.permissions.has(PermissionFlagsBits.ManageRoles) || role.position >= botMember.roles.highest.position) {
-    console.warn(`Could not apply auto role ${roleId} in ${member.guild.id}: role is missing or not manageable.`);
+  if (!botMember?.permissions.has(PermissionFlagsBits.ManageRoles)) {
+    console.warn(`Could not apply auto roles ${roleIds.join(', ')} in ${member.guild.id}: bot lacks ManageRoles.`);
     return;
   }
-  await member.roles.add(role).catch((error) => console.error(`Could not apply auto role ${roleId} to ${member.id}:`, error.message));
+  const roles = [];
+  for (const roleId of roleIds) {
+    const role = await member.guild.roles.fetch(roleId).catch(() => null);
+    if (!role || role.managed || role.position >= botMember.roles.highest.position) {
+      console.warn(`Could not apply auto role ${roleId} in ${member.guild.id}: role is missing or not manageable.`);
+      continue;
+    }
+    roles.push(role);
+  }
+  if (roles.length) await member.roles.add(roles).catch((error) => console.error(`Could not apply auto roles to ${member.id}:`, error.message));
 }
 
 async function sendLeave(member) {
@@ -3113,11 +3127,28 @@ client.on(Events.InteractionCreate, async (interaction) => {
         return;
       }
       const role = interaction.options.getRole('role');
+      const disable = interaction.options.getBoolean('disable') === true;
       const config = getGuildSettings(interaction.guild.id);
-      if (!role) {
+      if (disable) {
+        config.autoRoleIds = [];
         config.autoRoleId = '';
         saveSettings();
         await interaction.reply({ content: '已关闭自动身份组。之后加入的新成员不会自动获得身份组。', ephemeral: true });
+        return;
+      }
+      if (!role) {
+        const current = config.autoRoleIds.map((id) => `<@&${id}>`).join('、') || '未设置';
+        const menu = new RoleSelectMenuBuilder()
+          .setCustomId('autorole_select')
+          .setPlaceholder('选择要自动发放的身份组（可多选）')
+          .setMinValues(1)
+          .setMaxValues(25);
+        const clearButton = new ButtonBuilder().setCustomId('autorole_clear').setLabel('关闭自动身份组').setStyle(ButtonStyle.Danger);
+        await interaction.reply({
+          content: `当前自动身份组：${current}\n请选择一个或多个身份组；选择完成后会立即保存。`,
+          components: [new ActionRowBuilder().addComponents(menu), new ActionRowBuilder().addComponents(clearButton)],
+          ephemeral: true,
+        });
         return;
       }
       const botMember = await fetchBotMember(interaction.guild);
@@ -3125,6 +3156,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         await interaction.reply({ content: '这个身份组无法由 Bot 发放，请选择 Bot 身份组以下的普通身份组，并确认 Bot 拥有管理身份组权限。', ephemeral: true });
         return;
       }
+      config.autoRoleIds = [role.id];
       config.autoRoleId = role.id;
       saveSettings();
       await interaction.reply({ content: `已开启自动身份组。新加入成员会自动获得 ${role}。`, ephemeral: true });
@@ -3776,6 +3808,14 @@ client.on(Events.InteractionCreate, async (interaction) => {
   const config = getGuildSettings(interaction.guild.id);
 
   if (interaction.isButton()) {
+    if (interaction.customId === 'autorole_clear') {
+      if (!(await canManage(interaction))) { await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以设置自动身份组。', ephemeral: true }); return; }
+      config.autoRoleIds = [];
+      config.autoRoleId = '';
+      saveSettings();
+      await interaction.update({ content: '已关闭自动身份组。之后加入的新成员不会自动获得身份组。', components: [] });
+      return;
+    }
     if (interaction.customId.startsWith('giveaway_tag_toggle:')) {
       const draftId = interaction.customId.split(':')[1];
       const draft = pendingGiveawayDrafts.get(draftId);
@@ -4120,6 +4160,24 @@ client.on(Events.InteractionCreate, async (interaction) => {
   }
 
   if (interaction.isRoleSelectMenu()) {
+    if (interaction.customId === 'autorole_select') {
+      if (!(await canManage(interaction))) { await interaction.reply({ content: '只有拥有“管理服务器”权限的管理员可以设置自动身份组。', ephemeral: true }); return; }
+      const botMember = await fetchBotMember(interaction.guild);
+      if (!botMember?.permissions.has(PermissionFlagsBits.ManageRoles)) { await interaction.reply({ content: 'Bot 没有管理身份组权限。', ephemeral: true }); return; }
+      const roles = [];
+      for (const roleId of interaction.values) {
+        const role = await interaction.guild.roles.fetch(roleId).catch(() => null);
+        if (!role || role.managed || role.position >= botMember.roles.highest.position) continue;
+        roles.push(role);
+      }
+      if (!roles.length) { await interaction.reply({ content: '选择的身份组不存在或无法由机器人管理，请重新选择。', ephemeral: true }); return; }
+      const config = getGuildSettings(interaction.guild.id);
+      config.autoRoleIds = roles.map((item) => item.id);
+      config.autoRoleId = roles[0].id;
+      saveSettings();
+      await interaction.update({ content: `已保存 ${roles.length} 个自动身份组：${roles.join('、')}。`, components: [] });
+      return;
+    }
     if (interaction.customId.startsWith('giveaway_winner_role_select:')) {
       const draftId = interaction.customId.split(':')[1];
       const draft = pendingGiveawayDrafts.get(draftId);
